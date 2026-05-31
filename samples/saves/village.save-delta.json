@@ -1,0 +1,184 @@
+{
+  "saveSchemaVersion": 0,
+  "saveId": "save.delta.village.slot-1",
+  "engineVersion": "0.1.0",
+  "runtimeVersion": "0.1.0",
+  "projectId": "my-game",
+  "projectContentVersion": "content.v1",
+  "projectContentHash": "fnv1a64:project-v1",
+  "createdAtUtc": "2026-05-28T18:30:00Z",
+  "updatedAtUtc": "2026-05-28T19:12:00Z",
+  "playtimeSeconds": 2520.0,
+  "content": {
+    "projectId": "my-game",
+    "projectContentVersion": "content.v1",
+    "projectContentHash": "fnv1a64:project-v1",
+    "maps": [
+      {
+        "id": "map.village",
+        "contentVersion": "map.village.v1",
+        "contentHash": "fnv1a64:map-village-v1"
+      },
+      {
+        "id": "map.house-interior",
+        "contentVersion": "map.house-interior.v1",
+        "contentHash": "fnv1a64:map-house-interior-v1"
+      }
+    ],
+    "entities": [
+      {
+        "id": "entity.player",
+        "contentVersion": "entity.player.v1",
+        "contentHash": "fnv1a64:entity-player-v1"
+      },
+      {
+        "id": "entity.npc.guide",
+        "contentVersion": "entity.guide.v1",
+        "contentHash": "fnv1a64:entity-guide-v1"
+      },
+      {
+        "id": "entity.sign.welcome",
+        "contentVersion": "entity.sign.v1",
+        "contentHash": "fnv1a64:entity-sign-v1"
+      },
+      {
+        "id": "entity.door.house",
+        "contentVersion": "entity.door.v1",
+        "contentHash": "fnv1a64:entity-door-v1"
+      }
+    ],
+    "assets": [
+      {
+        "id": "asset.hero",
+        "contentVersion": "asset.hero.v1",
+        "contentHash": "fnv1a64:asset-hero-v1"
+      },
+      {
+        "id": "asset.torch",
+        "contentVersion": "asset.torch.v1",
+        "contentHash": "fnv1a64:asset-torch-v1"
+      }
+    ]
+  },
+  "migration": {
+    "status": "current",
+    "notes": ["migration execution is deferred"]
+  },
+  "deltas": {
+    "player": {
+      "entityId": "entity.player",
+      "currentMapId": "map.village",
+      "spawnId": "spawn.village.start",
+      "position": {
+        "x": 6.0,
+        "y": 4.0,
+        "z": 1.0
+      },
+      "facing": "south"
+    },
+    "maps": [
+      {
+        "mapId": "map.village",
+        "contentVersion": "map.village.v1",
+        "contentHash": "fnv1a64:map-village-v1",
+        "layerOverrides": [
+          {
+            "layerId": "roof",
+            "visible": false,
+            "opacity": 0.35
+          }
+        ],
+        "doorStates": [
+          {
+            "doorId": "door.house.front",
+            "open": true,
+            "locked": false,
+            "stateFlags": [
+              {
+                "scope": "door",
+                "key": "visited",
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "entities": [
+      {
+        "entityId": "entity.npc.guide",
+        "contentVersion": "entity.guide.v1",
+        "contentHash": "fnv1a64:entity-guide-v1",
+        "mapId": "map.village",
+        "position": {
+          "x": 8.75,
+          "y": 6.0,
+          "z": 1.0
+        },
+        "facing": "west",
+        "visible": true,
+        "componentStates": [
+          {
+            "componentId": "component.wander",
+            "componentKind": "boundedWander",
+            "state": {
+              "mood": "friendly",
+              "step": 3
+            }
+          }
+        ],
+        "stateFlags": [
+          {
+            "scope": "npc",
+            "key": "talked",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        ]
+      }
+    ],
+    "stateFlags": [
+      {
+        "scope": "quest",
+        "key": "introComplete",
+        "value": {
+          "kind": "bool",
+          "value": true
+        }
+      }
+    ],
+    "inventory": [
+      {
+        "inventoryId": "inventory.player",
+        "itemId": "item.apple",
+        "quantityDelta": 2
+      }
+    ],
+    "assetInstances": [
+      {
+        "instanceId": "asset-instance.torch.1",
+        "assetId": "asset.torch",
+        "contentVersion": "asset.torch.v1",
+        "contentHash": "fnv1a64:asset-torch-v1",
+        "mapId": "map.village",
+        "visible": false,
+        "stateFlags": [
+          {
+            "scope": "material",
+            "key": "burned",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "tags": ["sample", "delta"]
+}

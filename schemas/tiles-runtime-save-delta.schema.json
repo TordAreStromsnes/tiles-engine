@@ -1,0 +1,263 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tiles-engine.dev/schemas/tiles-runtime-save-delta.schema.json",
+  "title": "Tiles Runtime Save Delta",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "saveSchemaVersion",
+    "saveId",
+    "engineVersion",
+    "runtimeVersion",
+    "projectId",
+    "projectContentVersion",
+    "projectContentHash",
+    "createdAtUtc",
+    "updatedAtUtc",
+    "playtimeSeconds",
+    "content",
+    "migration",
+    "deltas",
+    "tags"
+  ],
+  "properties": {
+    "saveSchemaVersion": { "type": "integer", "const": 0 },
+    "saveId": { "type": "string", "minLength": 1 },
+    "engineVersion": { "type": "string", "minLength": 1 },
+    "runtimeVersion": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "projectContentVersion": { "type": "string", "minLength": 1 },
+    "projectContentHash": { "type": "string", "minLength": 1 },
+    "createdAtUtc": { "type": "string", "minLength": 1 },
+    "updatedAtUtc": { "type": "string", "minLength": 1 },
+    "playtimeSeconds": { "type": "number", "minimum": 0 },
+    "content": { "$ref": "#/$defs/contentManifest" },
+    "migration": { "$ref": "#/$defs/migration" },
+    "deltas": { "$ref": "#/$defs/deltas" },
+    "tags": { "$ref": "#/$defs/tags" }
+  },
+  "$defs": {
+    "contentManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "projectContentVersion",
+        "projectContentHash",
+        "maps",
+        "entities",
+        "assets"
+      ],
+      "properties": {
+        "projectId": { "type": "string", "minLength": 1 },
+        "projectContentVersion": { "type": "string", "minLength": 1 },
+        "projectContentHash": { "type": "string", "minLength": 1 },
+        "maps": { "type": "array", "items": { "$ref": "#/$defs/contentRef" } },
+        "entities": { "type": "array", "items": { "$ref": "#/$defs/contentRef" } },
+        "assets": { "type": "array", "items": { "$ref": "#/$defs/contentRef" } }
+      }
+    },
+    "contentRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "contentVersion", "contentHash"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "contentVersion": { "type": "string", "minLength": 1 },
+        "contentHash": { "type": "string", "minLength": 1 }
+      }
+    },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["current", "migrationRequired", "migrationApplied", "unsupported"]
+        },
+        "fromSaveSchemaVersion": { "type": "integer", "minimum": 0 },
+        "toSaveSchemaVersion": { "type": "integer", "minimum": 0 },
+        "migrationId": { "type": "string", "minLength": 1 },
+        "notes": { "$ref": "#/$defs/tags" }
+      }
+    },
+    "deltas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["player", "maps", "entities", "stateFlags", "inventory", "assetInstances"],
+      "properties": {
+        "player": { "$ref": "#/$defs/playerDelta" },
+        "maps": { "type": "array", "items": { "$ref": "#/$defs/mapDelta" } },
+        "entities": { "type": "array", "items": { "$ref": "#/$defs/entityDelta" } },
+        "stateFlags": { "type": "array", "items": { "$ref": "#/$defs/stateFlag" } },
+        "inventory": { "type": "array", "items": { "$ref": "#/$defs/inventoryDelta" } },
+        "assetInstances": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assetInstanceDelta" }
+        }
+      }
+    },
+    "playerDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entityId", "currentMapId", "position", "facing"],
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1 },
+        "currentMapId": { "type": "string", "minLength": 1 },
+        "spawnId": { "type": "string", "minLength": 1 },
+        "position": { "$ref": "#/$defs/position" },
+        "facing": { "$ref": "#/$defs/facing" }
+      }
+    },
+    "mapDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mapId", "contentVersion", "contentHash", "layerOverrides", "doorStates"],
+      "properties": {
+        "mapId": { "type": "string", "minLength": 1 },
+        "contentVersion": { "type": "string", "minLength": 1 },
+        "contentHash": { "type": "string", "minLength": 1 },
+        "layerOverrides": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/layerOverride" }
+        },
+        "doorStates": { "type": "array", "items": { "$ref": "#/$defs/doorState" } }
+      }
+    },
+    "layerOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layerId"],
+      "properties": {
+        "layerId": { "type": "string", "minLength": 1 },
+        "visible": { "type": "boolean" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "doorState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["doorId", "stateFlags"],
+      "properties": {
+        "doorId": { "type": "string", "minLength": 1 },
+        "open": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "stateFlags": { "type": "array", "items": { "$ref": "#/$defs/stateFlag" } }
+      }
+    },
+    "entityDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entityId", "contentVersion", "contentHash", "componentStates", "stateFlags"],
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1 },
+        "contentVersion": { "type": "string", "minLength": 1 },
+        "contentHash": { "type": "string", "minLength": 1 },
+        "mapId": { "type": "string", "minLength": 1 },
+        "position": { "$ref": "#/$defs/position" },
+        "facing": { "$ref": "#/$defs/facing" },
+        "visible": { "type": "boolean" },
+        "componentStates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/componentState" }
+        },
+        "stateFlags": { "type": "array", "items": { "$ref": "#/$defs/stateFlag" } }
+      }
+    },
+    "componentState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["componentId", "componentKind", "state"],
+      "properties": {
+        "componentId": { "type": "string", "minLength": 1 },
+        "componentKind": { "type": "string", "minLength": 1 },
+        "state": {}
+      }
+    },
+    "stateFlag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "key", "value"],
+      "properties": {
+        "scope": { "type": "string", "minLength": 1 },
+        "key": { "type": "string", "minLength": 1 },
+        "value": { "$ref": "#/$defs/stateValue" }
+      }
+    },
+    "stateValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": { "const": "bool" },
+            "value": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": { "const": "number" },
+            "value": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": { "const": "text" },
+            "value": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "inventoryDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inventoryId", "itemId", "quantityDelta"],
+      "properties": {
+        "inventoryId": { "type": "string", "minLength": 1 },
+        "itemId": { "type": "string", "minLength": 1 },
+        "quantityDelta": { "type": "integer" }
+      }
+    },
+    "assetInstanceDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "assetId", "contentVersion", "contentHash", "stateFlags"],
+      "properties": {
+        "instanceId": { "type": "string", "minLength": 1 },
+        "assetId": { "type": "string", "minLength": 1 },
+        "contentVersion": { "type": "string", "minLength": 1 },
+        "contentHash": { "type": "string", "minLength": 1 },
+        "mapId": { "type": "string", "minLength": 1 },
+        "visible": { "type": "boolean" },
+        "stateFlags": { "type": "array", "items": { "$ref": "#/$defs/stateFlag" } }
+      }
+    },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "z"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
+      }
+    },
+    "facing": {
+      "type": "string",
+      "enum": ["north", "south", "east", "west"]
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    }
+  }
+}
