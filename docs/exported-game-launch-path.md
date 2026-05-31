@@ -133,6 +133,8 @@ The first manifest should include:
 - Save namespace.
 - Feature flags for menus, saves, lighting, particles, and online-disabled
   capabilities.
+- Distribution mode, human-readable license output paths, included asset
+  provenance/license records, and warn-vs-block license policy.
 - Optional content hashes for deterministic validation.
 
 Issue #90 implements this as:
@@ -140,6 +142,7 @@ Issue #90 implements this as:
 - Rust model: `crates/tiles-core/src/export_manifest.rs`.
 - JSON schema: `schemas/tiles-export-manifest.schema.json`.
 - Sample manifest: `samples/exports/starter.export-manifest.json`.
+- License policy note: `docs/export-manifest-license-policy-v0.md`.
 
 The manifest is runtime-facing package metadata. It points to content under the
 package `contentRoot`; it does not copy editor-only state such as selections,

@@ -7,8 +7,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    load_project, AssetKind, AssetRegistryEntry, ExportAssetBundleKind, ExportAssetBundleRef,
-    ExportBuildProfile, ExportEntryPoint, ExportFeatureFlags, ExportManifest, ASSET_REGISTRY_FILE,
+    load_project, AssetFileRole, AssetKind, AssetRegistryEntry, ExportAssetBundleKind,
+    ExportAssetBundleRef, ExportBuildProfile, ExportDistribution, ExportDistributionMode,
+    ExportEntryPoint, ExportFeatureFlags, ExportIncludedAsset, ExportIncludedAssetFile,
+    ExportLicenseOutputs, ExportManifest, ExportValidationPolicy, ASSET_REGISTRY_FILE,
     EXPORT_MANIFEST_SCHEMA_VERSION, MANIFEST_FILE,
 };
 
@@ -191,6 +193,10 @@ pub fn export_development_package(
         schema_version: EXPORT_MANIFEST_SCHEMA_VERSION,
         engine_version: env!("CARGO_PKG_VERSION").to_string(),
         build_profile: ExportBuildProfile::Development,
+        distribution: ExportDistribution {
+            project_default_mode: ExportDistributionMode::PrivatePlaytest,
+            export_override_mode: None,
+        },
         project: crate::ExportProjectMetadata {
             id: project.manifest.project.id.clone(),
             name: project.manifest.project.name.clone(),
@@ -207,6 +213,9 @@ pub fn export_development_package(
             particles: true,
             online_services: false,
         },
+        license_outputs: ExportLicenseOutputs::default(),
+        included_assets: export_included_assets(&project.asset_registry.assets),
+        validation_policy: ExportValidationPolicy::default(),
         content_hashes: Vec::new(),
     };
 
@@ -247,6 +256,41 @@ fn export_asset_bundles(assets: &[AssetRegistryEntry]) -> Vec<ExportAssetBundleR
     }));
 
     bundles
+}
+
+fn export_included_assets(assets: &[AssetRegistryEntry]) -> Vec<ExportIncludedAsset> {
+    assets
+        .iter()
+        .map(|asset| ExportIncludedAsset {
+            asset_id: asset.id.clone(),
+            name: asset.name.clone(),
+            kind: asset.kind.clone(),
+            files: export_included_asset_files(asset),
+            provenance: asset.provenance.clone(),
+            license: asset.license.clone(),
+            license_status: asset.license_status.clone(),
+        })
+        .collect()
+}
+
+fn export_included_asset_files(asset: &AssetRegistryEntry) -> Vec<ExportIncludedAssetFile> {
+    if asset.files.is_empty() {
+        return vec![ExportIncludedAssetFile {
+            path: asset.source.clone(),
+            role: AssetFileRole::Source,
+            content_hash: asset.content_hash.clone(),
+        }];
+    }
+
+    asset
+        .files
+        .iter()
+        .map(|file| ExportIncludedAssetFile {
+            path: file.path.clone(),
+            role: file.role.clone(),
+            content_hash: file.content_hash.clone(),
+        })
+        .collect()
 }
 
 fn export_bundle_kind(kind: &AssetKind) -> ExportAssetBundleKind {
@@ -445,6 +489,16 @@ mod tests {
         assert_eq!(manifest.entry.scene_id, "scene.village-preview");
         assert_eq!(manifest.entry.map_id, "map.village");
         assert_eq!(manifest.content_root, "content");
+        assert_eq!(
+            manifest.effective_distribution_mode(),
+            ExportDistributionMode::PrivatePlaytest
+        );
+        assert_eq!(manifest.license_outputs.licenses_path, "LICENSES.txt");
+        assert_eq!(manifest.included_assets.len(), 2);
+        assert!(manifest
+            .license_policy_records()
+            .iter()
+            .any(|record| record.code == crate::ExportLicensePolicyCode::MissingLicenseMetadata));
         assert!(package.content_root.join(MANIFEST_FILE).is_file());
         assert!(package.content_root.join(ASSET_REGISTRY_FILE).is_file());
         assert!(package
