@@ -17,3 +17,4 @@ tauri.workspace = true
 tauri-plugin-shell.workspace = true
 tiles-core.workspace = true
 tiles-renderer.workspace = true
+tiles-runtime.workspace = true

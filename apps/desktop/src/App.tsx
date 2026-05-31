@@ -29,6 +29,7 @@ type PreviewLaunch = {
   snapshotIsTemporary: boolean;
   cleanedSnapshotCount: number;
   validation: PlaytestValidationReport;
+  domainReport: PlaytestDomainReport;
   message: string;
 };
 
@@ -74,6 +75,52 @@ type PlaytestValidationReport = {
   usage: RuntimeSafetyBudgetUsage;
   budgetCheck: RuntimeSafetyBudgetCheck;
   diagnostics: PlaytestValidationDiagnostic[];
+};
+
+type PlaytestDomainReport = {
+  scenarioCount: number;
+  outputCount: number;
+  diagnosticCount: number;
+  scenarios: PlaytestDomainScenario[];
+  runtimeRequests: PlaytestRuntimeRequests;
+  layerStates: PlaytestLayerStateSummary[];
+  variables: PlaytestVariableSummary[];
+};
+
+type PlaytestDomainScenario = {
+  id: string;
+  eventId: string;
+  label: string;
+  outputs: string[];
+  diagnostics: PlaytestDomainDiagnostic[];
+};
+
+type PlaytestDomainDiagnostic = {
+  severity: PlaytestDiagnosticSeverity;
+  code: string;
+  message: string;
+  eventId?: string | null;
+  actionId?: string | null;
+};
+
+type PlaytestRuntimeRequests = {
+  activeMapId: string;
+  dialogueIds: string[];
+  particleEmitters: string[];
+};
+
+type PlaytestLayerStateSummary = {
+  mapId: string;
+  layerId: string;
+  visible: boolean;
+  opacity: number;
+  persistence: string;
+};
+
+type PlaytestVariableSummary = {
+  scope: string;
+  variableId: string;
+  value: string;
 };
 
 type CreatorGuidance = {
@@ -685,6 +732,20 @@ const fallbackPlaytestValidation: PlaytestValidationReport = {
   diagnostics: [],
 };
 
+const fallbackPlaytestDomainReport: PlaytestDomainReport = {
+  scenarioCount: 0,
+  outputCount: 0,
+  diagnosticCount: 0,
+  scenarios: [],
+  runtimeRequests: {
+    activeMapId: "map.village",
+    dialogueIds: [],
+    particleEmitters: [],
+  },
+  layerStates: [],
+  variables: [],
+};
+
 const fallbackScene: SceneDocument = {
   schemaVersion: 0,
   id: "scene.village-preview",
@@ -1212,6 +1273,9 @@ export function App() {
   );
   const [previewValidation, setPreviewValidation] =
     useState<PlaytestValidationReport>(fallbackPlaytestValidation);
+  const [previewDomainReport, setPreviewDomainReport] = useState<PlaytestDomainReport>(
+    fallbackPlaytestDomainReport,
+  );
   const [activePanel, setActivePanel] = useState<(typeof panels)[number]>("Project");
   const [projectTemplates, setProjectTemplates] =
     useState<ProjectTemplateMetadata[]>(fallbackProjectTemplates);
@@ -1420,6 +1484,7 @@ export function App() {
       setPreviewLaunchState("error");
       setPreviewLaunchMessage("Open the Tauri desktop shell before launching playtest.");
       setPreviewValidation(fallbackPlaytestValidation);
+      setPreviewDomainReport(fallbackPlaytestDomainReport);
       return;
     }
 
@@ -1430,6 +1495,7 @@ export function App() {
       .then((response) => {
         setPreviewLaunchState(response.launched ? "launched" : "error");
         setPreviewValidation(response.validation);
+        setPreviewDomainReport(response.domainReport);
         const diagnosticSummary =
           response.validation.errorCount > 0 || response.validation.warningCount > 0
             ? ` Diagnostics: ${response.validation.errorCount} error(s), ${response.validation.warningCount} warning(s). ${response.validation.diagnostics[0]?.message ?? ""}`
@@ -1444,6 +1510,7 @@ export function App() {
       .catch((error) => {
         setPreviewLaunchState("error");
         setPreviewLaunchMessage(String(error));
+        setPreviewDomainReport(fallbackPlaytestDomainReport);
       });
   };
 
@@ -2434,6 +2501,7 @@ export function App() {
               />
             ) : (
               <SystemInspector
+                domainReport={previewDomainReport}
                 previewLaunchMessage={previewLaunchMessage}
                 previewLaunchState={previewLaunchState}
                 previewValidation={previewValidation}
@@ -5000,6 +5068,7 @@ function budgetTarget(diagnostic: PlaytestValidationDiagnostic) {
 }
 
 type SystemInspectorProps = {
+  domainReport: PlaytestDomainReport;
   status: EngineStatus;
   previewLaunchState: PreviewLaunchState;
   previewLaunchMessage: string;
@@ -5007,6 +5076,7 @@ type SystemInspectorProps = {
 };
 
 function SystemInspector({
+  domainReport,
   status,
   previewLaunchState,
   previewLaunchMessage,
@@ -5037,6 +5107,61 @@ function SystemInspector({
         <dt>Playtest launcher</dt>
         <dd className={`preview-launch-message preview-launch-${previewLaunchState}`}>
           {previewLaunchMessage}
+        </dd>
+      </div>
+      <div>
+        <dt>Runtime actions</dt>
+        <dd>
+          <ul className="domain-report-list" aria-label="Runtime domain action report">
+            {domainReport.scenarios.length > 0 ? (
+              domainReport.scenarios.map((scenario) => (
+                <li className="domain-report-item" key={scenario.id}>
+                  <strong>{scenario.label}</strong>
+                  <span>{scenario.eventId}</span>
+                  {scenario.outputs.length > 0 ? (
+                    <ul className="domain-output-list">
+                      {scenario.outputs.map((output) => (
+                        <li key={output}>{output}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {scenario.diagnostics.map((diagnostic) => (
+                    <small key={`${diagnostic.code}-${diagnostic.actionId ?? "event"}`}>
+                      {diagnostic.severity}: {diagnostic.message}
+                    </small>
+                  ))}
+                </li>
+              ))
+            ) : (
+              <li className="domain-report-item">
+                <strong>not run</strong>
+                <span>No runtime action report yet.</span>
+              </li>
+            )}
+          </ul>
+        </dd>
+      </div>
+      <div>
+        <dt>Runtime requests</dt>
+        <dd>
+          <dl className="budget-grid" aria-label="Runtime action request summary">
+            <div>
+              <dt>Active map</dt>
+              <dd>{domainReport.runtimeRequests.activeMapId || "-"}</dd>
+            </div>
+            <div>
+              <dt>Dialogue</dt>
+              <dd>{domainReport.runtimeRequests.dialogueIds.join(", ") || "-"}</dd>
+            </div>
+            <div>
+              <dt>Particles</dt>
+              <dd>{domainReport.runtimeRequests.particleEmitters.join(", ") || "-"}</dd>
+            </div>
+            <div>
+              <dt>Layer states</dt>
+              <dd>{domainReport.layerStates.length}</dd>
+            </div>
+          </dl>
         </dd>
       </div>
       <div>

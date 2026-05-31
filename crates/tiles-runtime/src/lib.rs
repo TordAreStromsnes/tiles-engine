@@ -412,6 +412,10 @@ impl RuntimePreview {
         &self.state
     }
 
+    pub fn set_player_position(&mut self, position: ScenePosition) {
+        self.state.player.position = position;
+    }
+
     pub fn move_player(
         &mut self,
         direction: RuntimeMoveDirection,
