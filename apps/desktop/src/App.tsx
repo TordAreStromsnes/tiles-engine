@@ -494,6 +494,43 @@ type SpriteAssetImportResult = {
   historyPath?: string | null;
 };
 
+type BatchSpriteAssetImportReviewRow = {
+  id: string;
+  sourcePath: string;
+  assetId: string;
+  name: string;
+  targetPath: string;
+};
+
+type BatchSpriteAssetImportRequestItem = {
+  assetId?: string | null;
+  name?: string | null;
+  sourcePath: string;
+  targetPath?: string | null;
+};
+
+type BatchSpriteAssetImportItemResult = {
+  index: number;
+  assetId: string;
+  sourcePath: string;
+  ok: boolean;
+  message: string;
+  warnings: string[];
+  metadata: SpriteImageMetadata | null;
+  registryEntry: AssetRegistryEntry | null;
+  copiedPath: string | null;
+};
+
+type BatchSpriteAssetImportResult = {
+  ok: boolean;
+  message: string;
+  importedCount: number;
+  failedCount: number;
+  warningCount: number;
+  results: BatchSpriteAssetImportItemResult[];
+  historyPath?: string | null;
+};
+
 type ProjectTemplateMetadata = {
   schemaVersion: number;
   id: string;
@@ -602,6 +639,7 @@ type SaveWorkflowState =
   | "error";
 type ProjectTemplateWorkflowState = "idle" | "creating" | "created" | "error";
 type ProjectHistoryWorkflowState = "idle" | "refreshing" | "restoring" | "restored" | "error";
+type BatchSpriteImportWorkflowState = "idle" | "reviewing" | "importing" | "imported" | "error";
 
 const emptyRuntimeSafetyBudgetUsage: RuntimeSafetyBudgetUsage = {
   textureDimensionPx: 0,
@@ -1010,6 +1048,22 @@ const fallbackSpriteImportResult: SpriteAssetImportResult = {
   historyPath: null,
 };
 
+const fallbackBatchSpriteImportSources = "assets/sprites/hero.png\nassets/sprites/npc.png";
+
+const fallbackBatchSpriteImportRows = batchSpriteImportRowsFromText(
+  fallbackBatchSpriteImportSources,
+);
+
+const fallbackBatchSpriteImportResult: BatchSpriteAssetImportResult = {
+  ok: false,
+  message: "Batch import pending.",
+  importedCount: 0,
+  failedCount: 0,
+  warningCount: 0,
+  results: [],
+  historyPath: null,
+};
+
 const topDownStarterTemplateId = "template.project.top-down-adventure.starter.v0";
 const topDownEmptyTemplateId = "template.project.top-down-adventure.empty.v0";
 
@@ -1186,6 +1240,19 @@ export function App() {
   const [spriteImportResult, setSpriteImportResult] = useState<SpriteAssetImportResult>(
     fallbackSpriteImportResult,
   );
+  const [batchSpriteImportSources, setBatchSpriteImportSources] = useState(
+    fallbackBatchSpriteImportSources,
+  );
+  const [batchSpriteImportRows, setBatchSpriteImportRows] = useState<
+    BatchSpriteAssetImportReviewRow[]
+  >(fallbackBatchSpriteImportRows);
+  const [selectedBatchSpriteImportRowId, setSelectedBatchSpriteImportRowId] = useState(
+    fallbackBatchSpriteImportRows[0]?.id ?? "",
+  );
+  const [batchSpriteImportResult, setBatchSpriteImportResult] =
+    useState<BatchSpriteAssetImportResult>(fallbackBatchSpriteImportResult);
+  const [batchSpriteImportWorkflowState, setBatchSpriteImportWorkflowState] =
+    useState<BatchSpriteImportWorkflowState>("idle");
   const [assetLibraryAssets, setAssetLibraryAssets] =
     useState<AssetRegistryEntry[]>(fallbackAssetLibraryAssets);
   const [selectedAssetId, setSelectedAssetId] = useState(fallbackAssetLibraryAssets[0].id);
@@ -1524,6 +1591,24 @@ export function App() {
       assetLibraryAssets.find((asset) => asset.id === selectedAssetId) ?? assetLibraryAssets[0],
     [assetLibraryAssets, selectedAssetId],
   );
+
+  const selectedBatchSpriteImportRow = useMemo(
+    () =>
+      batchSpriteImportRows.find((row) => row.id === selectedBatchSpriteImportRowId) ??
+      batchSpriteImportRows[0],
+    [batchSpriteImportRows, selectedBatchSpriteImportRowId],
+  );
+
+  useEffect(() => {
+    if (batchSpriteImportRows.length === 0) {
+      setSelectedBatchSpriteImportRowId("");
+      return;
+    }
+
+    if (!batchSpriteImportRows.some((row) => row.id === selectedBatchSpriteImportRowId)) {
+      setSelectedBatchSpriteImportRowId(batchSpriteImportRows[0].id);
+    }
+  }, [batchSpriteImportRows, selectedBatchSpriteImportRowId]);
 
   const activeProjectRoot = useMemo(() => {
     if (projectTemplateResult.ok && projectTemplateResult.projectRoot.trim()) {
@@ -1867,6 +1952,106 @@ export function App() {
     setSpriteImportRequest((currentRequest) => ({ ...currentRequest, ...changes }));
   };
 
+  const rebuildBatchSpriteImportRows = () => {
+    const rows = batchSpriteImportRowsFromText(
+      batchSpriteImportSources,
+      assetLibraryAssets.map((asset) => asset.id),
+    );
+    setBatchSpriteImportRows(rows);
+    setSelectedBatchSpriteImportRowId(rows[0]?.id ?? "");
+    setBatchSpriteImportWorkflowState("reviewing");
+    setBatchSpriteImportResult({
+      ...fallbackBatchSpriteImportResult,
+      message:
+        rows.length === 0
+          ? "Add at least one PNG source path before importing."
+          : `Prepared ${rows.length} sprite import row(s) for review.`,
+    });
+  };
+
+  const updateBatchSpriteImportRow = (
+    rowId: string,
+    changes: Partial<BatchSpriteAssetImportReviewRow>,
+  ) => {
+    setBatchSpriteImportRows((currentRows) =>
+      currentRows.map((row) => (row.id === rowId ? { ...row, ...changes } : row)),
+    );
+  };
+
+  const runBatchSpriteAssetImport = () => {
+    if (!isTauri()) {
+      setBatchSpriteImportWorkflowState("error");
+      setBatchSpriteImportResult({
+        ...fallbackBatchSpriteImportResult,
+        message: "Open the desktop shell before batch importing local sprites.",
+      });
+      return;
+    }
+
+    const projectRoot = spriteImportRequest.projectRoot.trim();
+    if (!projectRoot) {
+      setBatchSpriteImportWorkflowState("error");
+      setBatchSpriteImportResult({
+        ...fallbackBatchSpriteImportResult,
+        message: "Project root is required before batch importing sprites.",
+      });
+      return;
+    }
+
+    const imports = batchSpriteImportRows
+      .filter((row) => row.sourcePath.trim())
+      .map<BatchSpriteAssetImportRequestItem>((row) => ({
+        sourcePath: row.sourcePath.trim(),
+        assetId: row.assetId.trim() || null,
+        name: row.name.trim() || null,
+        targetPath: row.targetPath.trim() || null,
+      }));
+
+    if (imports.length === 0) {
+      setBatchSpriteImportWorkflowState("error");
+      setBatchSpriteImportResult({
+        ...fallbackBatchSpriteImportResult,
+        message: "Add at least one PNG source path before importing.",
+      });
+      return;
+    }
+
+    setBatchSpriteImportWorkflowState("importing");
+    setBatchSpriteImportResult({
+      ...fallbackBatchSpriteImportResult,
+      message: `Importing ${imports.length} sprite asset(s)...`,
+    });
+
+    invoke<BatchSpriteAssetImportResult>("persist_batch_sprite_asset_import", {
+      request: {
+        projectRoot,
+        imports,
+      },
+    })
+      .then((response) => {
+        setBatchSpriteImportResult(response);
+        setBatchSpriteImportWorkflowState(response.failedCount === 0 ? "imported" : "error");
+
+        const importedEntries = response.results
+          .map((result) => result.registryEntry)
+          .filter((entry): entry is AssetRegistryEntry => Boolean(entry));
+        if (importedEntries.length > 0) {
+          setAssetLibraryAssets((currentAssets) =>
+            importedEntries.reduce(upsertAssetRegistryEntry, currentAssets),
+          );
+          setSelectedAssetId(importedEntries[0].id);
+          refreshProjectHistory(projectRoot);
+        }
+      })
+      .catch((error) => {
+        setBatchSpriteImportWorkflowState("error");
+        setBatchSpriteImportResult({
+          ...fallbackBatchSpriteImportResult,
+          message: String(error),
+        });
+      });
+  };
+
   const updateProjectTemplateRequest = (changes: Partial<ProjectTemplateCreateRequest>) => {
     setProjectTemplateRequest((currentRequest) => ({ ...currentRequest, ...changes }));
   };
@@ -2012,11 +2197,15 @@ export function App() {
             ) : activePanel === "Assets" ? (
               <AssetImportViewport
                 assets={assetLibraryAssets}
+                batchRows={batchSpriteImportRows}
+                batchResult={batchSpriteImportResult}
                 searchQuery={assetSearchQuery}
+                selectedBatchRowId={selectedBatchSpriteImportRow?.id}
                 selectedAssetId={selectedAsset?.id}
                 result={spriteImportResult}
                 onSearchChange={setAssetSearchQuery}
                 onSelectAsset={setSelectedAssetId}
+                onSelectBatchRow={setSelectedBatchSpriteImportRowId}
               />
             ) : activePanel === "Saves" ? (
               <SaveSlotsViewport selectedSlotId={selectedSaveSlotId} slots={saveSlots.slots} />
@@ -2073,11 +2262,21 @@ export function App() {
             ) : activePanel === "Assets" ? (
               <AssetImportInspector
                 assets={assetLibraryAssets}
+                batchRows={batchSpriteImportRows}
+                batchResult={batchSpriteImportResult}
+                batchSources={batchSpriteImportSources}
+                batchState={batchSpriteImportWorkflowState}
                 busy={spriteImportBusy}
                 request={spriteImportRequest}
                 result={spriteImportResult}
+                selectedBatchRow={selectedBatchSpriteImportRow}
                 selectedAsset={selectedAsset}
                 onAdd={() => runSpriteAssetImport(true)}
+                onBatchImport={runBatchSpriteAssetImport}
+                onBatchSourcesChange={setBatchSpriteImportSources}
+                onRebuildBatchRows={rebuildBatchSpriteImportRows}
+                onSelectBatchRow={setSelectedBatchSpriteImportRowId}
+                onUpdateBatchRow={updateBatchSpriteImportRow}
                 onUpdateRequest={updateSpriteImportRequest}
                 onValidate={() => runSpriteAssetImport(false)}
               />
@@ -2392,20 +2591,28 @@ function SceneComposerViewport({
 
 type AssetImportViewportProps = {
   assets: AssetRegistryEntry[];
+  batchRows: BatchSpriteAssetImportReviewRow[];
+  batchResult: BatchSpriteAssetImportResult;
   searchQuery: string;
+  selectedBatchRowId?: string;
   selectedAssetId?: string;
   result: SpriteAssetImportResult;
   onSearchChange: (query: string) => void;
   onSelectAsset: (assetId: string) => void;
+  onSelectBatchRow: (rowId: string) => void;
 };
 
 function AssetImportViewport({
   assets,
+  batchRows,
+  batchResult,
   searchQuery,
+  selectedBatchRowId,
   selectedAssetId,
   result,
   onSearchChange,
   onSelectAsset,
+  onSelectBatchRow,
 }: AssetImportViewportProps) {
   const filteredAssets = filterAssetLibraryAssets(assets, searchQuery);
   const groupedAssets = groupAssetsByKind(filteredAssets);
@@ -2429,6 +2636,68 @@ function AssetImportViewport({
         </div>
 
         <div className="asset-library-groups" aria-label="Registered assets by kind">
+          <section className="asset-library-group">
+            <div className="asset-library-group-heading">
+              <strong>Batch review</strong>
+              <span>{batchRows.length}</span>
+            </div>
+            <div className="asset-library-list">
+              {batchRows.length === 0 ? (
+                <div className="asset-library-empty">
+                  <strong>No batch rows</strong>
+                  <span>{batchResult.message}</span>
+                </div>
+              ) : (
+                batchRows.map((row, index) => {
+                  const rowResult = batchResult.results.find(
+                    (resultRow) => resultRow.index === index,
+                  );
+                  const rowHasWarnings = Boolean(rowResult?.warnings.length);
+                  return (
+                    <button
+                      className={
+                        row.id === selectedBatchRowId
+                          ? "asset-library-row batch-import-row asset-library-row-active"
+                          : "asset-library-row batch-import-row"
+                      }
+                      key={row.id}
+                      onClick={() => onSelectBatchRow(row.id)}
+                      type="button"
+                    >
+                      <span className="asset-thumbnail-placeholder" aria-hidden="true">
+                        PNG
+                      </span>
+                      <span className="asset-library-row-main">
+                        <strong>{row.assetId}</strong>
+                        <span>{row.name}</span>
+                        <small>{row.sourcePath}</small>
+                      </span>
+                      <span
+                        className={
+                          rowResult?.ok && !rowHasWarnings
+                            ? "asset-license-pill asset-license-complete"
+                            : rowResult
+                              ? rowResult.ok
+                                ? "asset-license-pill asset-license-unknown"
+                                : "asset-license-pill asset-license-restricted"
+                              : "asset-license-pill asset-license-unknown"
+                        }
+                      >
+                        {rowResult
+                          ? rowResult.ok
+                            ? rowHasWarnings
+                              ? "Warning"
+                              : "Imported"
+                            : "Error"
+                          : "Review"}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </section>
+
           {groupedAssets.length === 0 ? (
             <div className="asset-library-empty">
               <strong>No matching assets</strong>
@@ -3188,13 +3457,26 @@ function ProjectHistoryInspector({
 
 type AssetImportInspectorProps = {
   assets: AssetRegistryEntry[];
+  batchRows: BatchSpriteAssetImportReviewRow[];
+  batchResult: BatchSpriteAssetImportResult;
+  batchSources: string;
+  batchState: BatchSpriteImportWorkflowState;
   busy: boolean;
   request: SpriteAssetImportRequest;
   result: SpriteAssetImportResult;
+  selectedBatchRow?: BatchSpriteAssetImportReviewRow;
   selectedAsset?: AssetRegistryEntry;
   onUpdateRequest: (changes: Partial<SpriteAssetImportRequest>) => void;
   onValidate: () => void;
   onAdd: () => void;
+  onBatchSourcesChange: (sources: string) => void;
+  onRebuildBatchRows: () => void;
+  onUpdateBatchRow: (
+    rowId: string,
+    changes: Partial<BatchSpriteAssetImportReviewRow>,
+  ) => void;
+  onSelectBatchRow: (rowId: string) => void;
+  onBatchImport: () => void;
 };
 
 type ProjectTemplateInspectorProps = {
@@ -3317,14 +3599,33 @@ function ProjectTemplateInspector({
 
 function AssetImportInspector({
   assets,
+  batchRows,
+  batchResult,
+  batchSources,
+  batchState,
   busy,
   request,
   result,
+  selectedBatchRow,
   selectedAsset,
   onUpdateRequest,
   onValidate,
   onAdd,
+  onBatchSourcesChange,
+  onRebuildBatchRows,
+  onUpdateBatchRow,
+  onSelectBatchRow,
+  onBatchImport,
 }: AssetImportInspectorProps) {
+  const batchBusy = batchState === "importing";
+  const selectedBatchIndex = selectedBatchRow
+    ? batchRows.findIndex((row) => row.id === selectedBatchRow.id)
+    : -1;
+  const selectedBatchResult =
+    selectedBatchIndex >= 0
+      ? batchResult.results.find((resultRow) => resultRow.index === selectedBatchIndex)
+      : undefined;
+
   return (
     <div className="asset-import-inspector">
       <div className={result.ok ? "validation validation-valid" : "validation validation-error"}>
@@ -3416,6 +3717,122 @@ function AssetImportInspector({
       </dl>
 
       <AssetMetadataInspector asset={selectedAsset} />
+
+      <section className="batch-import-inspector">
+        <div className={batchResult.ok ? "validation validation-valid" : "validation validation-error"}>
+          <strong>{batchSpriteImportStatusLabel(batchState)}</strong>
+          <span>{batchResult.message}</span>
+        </div>
+
+        <label className="field">
+          <span>Batch source paths</span>
+          <textarea
+            value={batchSources}
+            onChange={(event) => onBatchSourcesChange(event.target.value)}
+            placeholder="One PNG source path per line"
+            rows={4}
+          />
+        </label>
+
+        <div className="asset-import-actions batch-import-actions">
+          <button disabled={batchBusy} onClick={onRebuildBatchRows} type="button">
+            Build Review
+          </button>
+          <button disabled={batchBusy || batchRows.length === 0} onClick={onBatchImport} type="button">
+            {batchBusy ? "Importing..." : "Import Batch"}
+          </button>
+        </div>
+
+        {batchRows.length > 0 ? (
+          <label className="field">
+            <span>Review row</span>
+            <select
+              value={selectedBatchRow?.id ?? ""}
+              onChange={(event) => onSelectBatchRow(event.target.value)}
+            >
+              {batchRows.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.assetId}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+
+        {selectedBatchRow ? (
+          <div className="batch-import-row-editor">
+            <label className="field">
+              <span>Asset id</span>
+              <input
+                value={selectedBatchRow.assetId}
+                onChange={(event) =>
+                  onUpdateBatchRow(selectedBatchRow.id, { assetId: event.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>Name</span>
+              <input
+                value={selectedBatchRow.name}
+                onChange={(event) =>
+                  onUpdateBatchRow(selectedBatchRow.id, { name: event.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>Target path</span>
+              <input
+                value={selectedBatchRow.targetPath}
+                onChange={(event) =>
+                  onUpdateBatchRow(selectedBatchRow.id, { targetPath: event.target.value })
+                }
+              />
+            </label>
+
+            <dl className="asset-import-details batch-import-details">
+              <div>
+                <dt>Source</dt>
+                <dd>{selectedBatchRow.sourcePath}</dd>
+              </div>
+              <div>
+                <dt>Status</dt>
+                <dd>{selectedBatchResult?.message ?? "Awaiting import."}</dd>
+              </div>
+              <div>
+                <dt>Copied path</dt>
+                <dd>{selectedBatchResult?.copiedPath ?? "-"}</dd>
+              </div>
+              <div>
+                <dt>Warnings</dt>
+                <dd>
+                  {selectedBatchResult?.warnings.length
+                    ? selectedBatchResult.warnings.join(" ")
+                    : "-"}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        ) : null}
+
+        <dl className="asset-import-details batch-import-details">
+          <div>
+            <dt>Imported</dt>
+            <dd>{batchResult.importedCount}</dd>
+          </div>
+          <div>
+            <dt>Failed</dt>
+            <dd>{batchResult.failedCount}</dd>
+          </div>
+          <div>
+            <dt>Warnings</dt>
+            <dd>{batchResult.warningCount}</dd>
+          </div>
+          <div>
+            <dt>History</dt>
+            <dd>{batchResult.historyPath ?? "-"}</dd>
+          </div>
+        </dl>
+      </section>
     </div>
   );
 }
@@ -4403,6 +4820,84 @@ function projectHistoryStatusLabel(state: ProjectHistoryWorkflowState) {
     case "idle":
       return "Project history";
   }
+}
+
+function batchSpriteImportStatusLabel(state: BatchSpriteImportWorkflowState) {
+  switch (state) {
+    case "reviewing":
+      return "Batch review";
+    case "importing":
+      return "Batch importing";
+    case "imported":
+      return "Batch imported";
+    case "error":
+      return "Batch import attention";
+    case "idle":
+      return "Batch import";
+  }
+}
+
+function batchSpriteImportRowsFromText(
+  sourceText: string,
+  reservedAssetIds: string[] = [],
+): BatchSpriteAssetImportReviewRow[] {
+  const reserved = new Set(reservedAssetIds);
+
+  return sourceText
+    .split(/\r?\n/)
+    .map((sourcePath) => sourcePath.trim())
+    .filter(Boolean)
+    .map((sourcePath, index) => {
+      const assetId = uniqueBatchSpriteAssetId(sourcePath, reserved);
+      const name = batchSpriteDisplayName(sourcePath, assetId);
+
+      return {
+        id: `batch-row-${index}-${assetId}`,
+        sourcePath,
+        assetId,
+        name,
+        targetPath: `assets/sprites/${assetId}.png`,
+      };
+    });
+}
+
+function uniqueBatchSpriteAssetId(sourcePath: string, reserved: Set<string>) {
+  const baseAssetId = `sprite.${sanitizeAssetIdSegment(pathStem(sourcePath) || "sprite")}`;
+  let assetId = baseAssetId;
+  let suffix = 2;
+
+  while (reserved.has(assetId)) {
+    assetId = `${baseAssetId}.${suffix}`;
+    suffix += 1;
+  }
+
+  reserved.add(assetId);
+  return assetId;
+}
+
+function batchSpriteDisplayName(sourcePath: string, assetId: string) {
+  const stem = pathStem(sourcePath);
+  if (!stem) return assetId;
+
+  const name = stem.replace(/[_\-.]+/g, " ").trim();
+  return name || assetId;
+}
+
+function pathStem(path: string) {
+  const fileName = path.trim().split(/[\\/]/).pop() ?? "";
+  const dotIndex = fileName.lastIndexOf(".");
+
+  return dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
+}
+
+function sanitizeAssetIdSegment(value: string) {
+  const sanitized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ".")
+    .replace(/^\.+|\.+$/g, "");
+
+  return sanitized || "sprite";
 }
 
 function historyEntryActionLabel(actionKind: string) {

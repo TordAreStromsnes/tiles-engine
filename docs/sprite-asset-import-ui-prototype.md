@@ -32,9 +32,22 @@ metadata so the editor surface can be smoke-tested without local file access.
 
 ## Deferred Work
 
-- #123 tracks batch sprite image import.
+- #123 tracks the first batch sprite image import concept.
 - Asset library browsing, thumbnails, copy-to-project behavior, non-PNG formats,
   and packaged asset publishing are deferred.
+
+## Batch Review MVP
+
+Issue [#167](https://github.com/TordAreStromsnes/tiles-engine/issues/167)
+keeps the batch flow command-first. The Assets panel lets creators paste or type
+multiple PNG source paths, build a review list, edit generated asset ids, names,
+and target paths, then call the existing `persist_batch_sprite_asset_import`
+command from #128.
+
+The editor does not yet own recursive folder picking, asset pack installation,
+AI metadata, or duplicate-image detection. Per-file command results stay visible
+after import so incomplete license/provenance warnings and failed rows can be
+fixed without hiding partial successes.
 
 ## Manual Verification Record
 
