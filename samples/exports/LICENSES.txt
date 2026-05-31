@@ -1,0 +1,21 @@
+Tiles Engine Export Licenses
+============================
+
+Project: Starter Village
+Distribution mode: public free
+
+Asset: Generated Placeholder Hero (sprite.hero.generated-placeholder)
+License status: Complete
+License: Creative Commons Zero v1.0 Universal (CC0-1.0)
+Redistribution allowed: yes
+Commercial use allowed: yes
+
+Asset: Starter Terrain Auto-Tile Rules (rule.starter.terrain-auto-tiles)
+License status: Complete
+License: Creative Commons Zero v1.0 Universal (CC0-1.0)
+Redistribution allowed: yes
+Commercial use allowed: yes
+
+## Validation Policy Records
+
+No license or provenance warnings were recorded.
