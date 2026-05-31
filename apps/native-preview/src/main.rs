@@ -10,9 +10,11 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use tiles_renderer::{
-    default_preview_scene, preview_editor_overlay_batch, preview_lighting_overlay_batch,
-    preview_snapshot, preview_sprite_batch, preview_texture_atlases, Camera2d, PreviewLighting,
-    PreviewScene, PreviewSnapshot, SpriteBatch, TextureAtlas, TextureFilterMode, TextureRect,
+    default_preview_scene, preview_editor_overlay_batch, preview_editor_text_label_batch,
+    preview_lighting_overlay_batch, preview_snapshot, preview_sprite_batch,
+    preview_text_atlas_pixels, preview_texture_atlases, Camera2d, OverlayTextLayoutContext,
+    PreviewLighting, PreviewScene, PreviewSnapshot, SpriteBatch, TextureAtlas, TextureFilterMode,
+    TextureRect, PREVIEW_TEXT_ATLAS_ID,
 };
 use wgpu::util::DeviceExt;
 use winit::{
@@ -408,8 +410,13 @@ impl<'window> PreviewRenderer<'window> {
             build_instances(&self.scene, &self.camera, elapsed_seconds, &self.atlases);
         let lighting_instances =
             build_lighting_instances(&self.lighting, &self.camera, &self.atlases);
-        let overlay_instances =
-            build_overlay_instances(&self.scene, &self.camera, elapsed_seconds, &self.atlases);
+        let overlay_instances = build_overlay_instances(
+            &self.scene,
+            &self.camera,
+            elapsed_seconds,
+            &self.atlases,
+            [self.size.width as f32, self.size.height as f32],
+        );
         self.queue.write_buffer(
             &self.instance_buffer,
             0,
@@ -681,12 +688,18 @@ fn build_overlay_instances(
     camera: &Camera2d,
     elapsed_seconds: f32,
     atlases: &HashMap<String, TextureAtlas>,
+    surface_size: [f32; 2],
 ) -> RenderInstanceGroups {
-    build_batch_instances(
-        &preview_editor_overlay_batch(scene, elapsed_seconds),
-        camera,
-        atlases,
-    )
+    let mut batch = preview_editor_overlay_batch(scene, elapsed_seconds);
+    let text_batch = preview_editor_text_label_batch(scene, elapsed_seconds)
+        .to_sprite_batch(OverlayTextLayoutContext {
+            camera: *camera,
+            surface_size,
+        })
+        .expect("preview editor text labels should convert");
+
+    batch.instances.extend(text_batch.instances);
+    build_batch_instances(&batch, camera, atlases)
 }
 
 struct RenderInstanceGroups {
@@ -830,6 +843,10 @@ fn wgpu_filter_mode(filter: TextureFilterMode) -> wgpu::FilterMode {
 }
 
 fn preview_atlas_pixels(atlas: &TextureAtlas) -> Vec<u8> {
+    if atlas.id == PREVIEW_TEXT_ATLAS_ID {
+        return preview_text_atlas_pixels();
+    }
+
     let mut pixels = vec![255; atlas.size.width as usize * atlas.size.height as usize * 4];
     let colors = [
         ("tile.checker.a", [215, 242, 206, 255]),
@@ -1004,5 +1021,27 @@ mod tests {
             .groups
             .iter()
             .all(|group| group.atlas_id == "preview.overlay"));
+    }
+
+    #[test]
+    fn build_overlay_instances_includes_text_atlas_group() {
+        let snapshot = preview_snapshot(&default_preview_scene(), 0.0);
+        let atlases = preview_texture_atlases()
+            .into_iter()
+            .map(|atlas| (atlas.id.clone(), atlas))
+            .collect::<HashMap<_, _>>();
+
+        let groups = build_overlay_instances(
+            &snapshot.scene,
+            &snapshot.camera,
+            0.0,
+            &atlases,
+            [960.0, 640.0],
+        );
+
+        assert!(groups
+            .groups
+            .iter()
+            .any(|group| group.atlas_id == PREVIEW_TEXT_ATLAS_ID));
     }
 }

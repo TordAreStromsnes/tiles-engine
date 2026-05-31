@@ -48,6 +48,10 @@ existing batch sorting and atlas grouping continue to work.
 them into overlay sprite instances using the `preview.overlay` atlas and
 `overlay.selection` sprite.
 
+Text labels now use a sibling `OverlayTextLabelBatch` path backed by the
+`preview.overlay.text` bitmap atlas. That path is documented in
+[bitmap-font-overlay-labels-mvp.md](bitmap-font-overlay-labels-mvp.md).
+
 The current native preview selection outline and origin marker now use:
 
 - `rectOutline` for the animated sprite selection border.
@@ -55,11 +59,11 @@ The current native preview selection outline and origin marker now use:
 
 ## Current Limits
 
-- No text labels.
+- No rich text, localization, kerning, wrapping, or SDF text yet.
 - No diagonal lines or arbitrary vector paths.
 - No hit testing.
 - No transform handles yet.
-- No screen-space or fixed-pixel-size overlay mode yet.
+- Screen-space/fixed-pixel sizing exists for text labels only.
 
 ## Follow-Ups
 

@@ -72,7 +72,8 @@ metadata loading is documented in
 metadata packing is documented in
 [texture-atlas-packing-mvp.md](texture-atlas-packing-mvp.md). Pixel upload from
 imported images is still future work. The native preview also uses a second
-`preview.overlay` atlas handle for editor overlays.
+`preview.overlay` atlas handle for editor overlays and `preview.overlay.text`
+for bitmap text labels.
 
 Texture sampling defaults to nearest filtering for crisp pixel-art previews.
 Linear filtering can be represented in metadata, but packed atlas pixel
@@ -90,6 +91,8 @@ sprite pass. The current preview draws a selection outline around the animated
 sprite and an origin marker, both projected through the same `Camera2d`.
 Reusable overlay primitive conversion is described in
 [overlay-primitive-library-mvp.md](overlay-primitive-library-mvp.md).
+Bitmap overlay labels are described in
+[bitmap-font-overlay-labels-mvp.md](bitmap-font-overlay-labels-mvp.md).
 The move-only transform gizmo prototype is described in
 [transform-gizmo-overlay-prototype.md](transform-gizmo-overlay-prototype.md).
 

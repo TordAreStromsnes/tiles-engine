@@ -73,7 +73,8 @@ Cons:
 
 ## Recommended Text Slice
 
-Start with a bundled ASCII bitmap font atlas for editor overlays.
+Start with a bundled ASCII bitmap font atlas for editor overlays. The MVP is
+documented in [bitmap-font-overlay-labels-mvp.md](bitmap-font-overlay-labels-mvp.md).
 
 Add an `OverlayTextLabel` model with:
 
@@ -126,7 +127,7 @@ may anchor in world space while keeping glyph size in screen pixels.
 
 ## First Implementation Slices
 
-1. Prototype bitmap-font overlay text labels.
+1. Prototype bitmap-font overlay text labels. Implemented by #105.
 2. Prototype rotated line overlay primitives for diagonal vectors.
 3. Revisit SDF text after texture upload, atlas hot reload, and renderer
    material boundaries are more mature.
