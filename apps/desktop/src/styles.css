@@ -1183,7 +1183,9 @@ dd {
 }
 
 .save-status-saved,
-.save-status-loaded {
+.save-status-loaded,
+.save-status-deleted,
+.save-status-reset {
   background: #e2f4ea;
   border-color: #8ed0ab;
 }
@@ -1195,7 +1197,7 @@ dd {
 
 .save-actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1214,6 +1216,16 @@ dd {
 .save-actions button:hover:not(:disabled) {
   background: #e8eff5;
   border-color: #8da1b2;
+}
+
+.save-actions .danger-button {
+  color: #8a1f1f;
+  border-color: #e0aaa4;
+}
+
+.save-actions .danger-button:hover:not(:disabled) {
+  background: #ffe9e6;
+  border-color: #c96b61;
 }
 
 .save-actions button:disabled {
