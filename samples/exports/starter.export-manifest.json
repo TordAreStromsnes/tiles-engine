@@ -2,6 +2,9 @@
   "schemaVersion": 0,
   "engineVersion": "0.1.0",
   "buildProfile": "development",
+  "distribution": {
+    "projectDefaultMode": "publicFree"
+  },
   "project": {
     "id": "starter-village",
     "name": "Starter Village",
@@ -46,6 +49,90 @@
     "lighting": true,
     "particles": true,
     "onlineServices": false
+  },
+  "licenseOutputs": {
+    "creditsPath": "CREDITS.md",
+    "licensesPath": "LICENSES.txt",
+    "includeMachineReadableManifest": true
+  },
+  "includedAssets": [
+    {
+      "assetId": "sprite.hero.generated-placeholder",
+      "name": "Generated Placeholder Hero",
+      "kind": "spriteSource",
+      "files": [
+        {
+          "path": "assets/generated/placeholder-hero.png",
+          "role": "source",
+          "contentHash": "sha256:placeholder-hero-png"
+        },
+        {
+          "path": "generators/placeholder-hero.generator-recipe.json",
+          "role": "generatedRecipe",
+          "contentHash": "sha256:placeholder-hero-recipe"
+        }
+      ],
+      "provenance": {
+        "author": "Tiles Engine",
+        "createdWithTilesVersion": "0.1.0",
+        "generatedBy": "tiles-engine.starter.placeholder-character.v0",
+        "generatorVersion": "0",
+        "seed": "placeholder-hero-001",
+        "generatorRecipeId": "generator-recipe.placeholder-hero",
+        "generatorRecipePath": "generators/placeholder-hero.generator-recipe.json",
+        "generatorParametersHash": "fnv1a64:placeholder"
+      },
+      "license": {
+        "id": "CC0-1.0",
+        "name": "Creative Commons Zero v1.0 Universal",
+        "commercialUseAllowed": true,
+        "redistributionAllowed": true
+      },
+      "licenseStatus": "complete"
+    },
+    {
+      "assetId": "rule.starter.terrain-auto-tiles",
+      "name": "Starter Terrain Auto-Tile Rules",
+      "kind": "rule",
+      "files": [
+        {
+          "path": "rules/starter-terrain.auto-tile-rules.json",
+          "role": "metadata",
+          "contentHash": "sha256:starter-terrain-rules"
+        },
+        {
+          "path": "assets/generated/starter-terrain.png",
+          "role": "source",
+          "contentHash": "sha256:starter-terrain-png"
+        }
+      ],
+      "provenance": {
+        "author": "Tiles Engine",
+        "createdWithTilesVersion": "0.1.0",
+        "derivedFromAssetId": "template.top-down-adventure.starter",
+        "derivedFromVersion": "0",
+        "generatedBy": "tiles-engine.starter.terrain.v0",
+        "generatorVersion": "0",
+        "seed": "starter-village-terrain-001",
+        "generatorRecipeId": "generator-recipe.starter-terrain.village",
+        "generatorRecipePath": "generators/starter-terrain.generator-recipe.json",
+        "generatorParametersHash": "fnv1a64:terrain"
+      },
+      "license": {
+        "id": "CC0-1.0",
+        "name": "Creative Commons Zero v1.0 Universal",
+        "commercialUseAllowed": true,
+        "redistributionAllowed": true
+      },
+      "licenseStatus": "complete"
+    }
+  ],
+  "validationPolicy": {
+    "warnByDefault": true,
+    "hardBlockers": [
+      "redistributionNotAllowed",
+      "commercialUseNotAllowedForDistribution"
+    ]
   },
   "contentHashes": [
     {

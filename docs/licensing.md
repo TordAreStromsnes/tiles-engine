@@ -55,3 +55,7 @@ When community asset sharing is designed, each shared asset pack should carry:
 
 The engine code license does not decide the license of user-created games,
 assets, or worlds.
+
+Exported game manifests carry structured asset provenance and license metadata
+so creators can generate credits and license files before shipping. See
+[export-manifest-license-policy-v0.md](export-manifest-license-policy-v0.md).

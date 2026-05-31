@@ -10,12 +10,20 @@ pub struct ExportManifest {
     pub schema_version: u32,
     pub engine_version: String,
     pub build_profile: ExportBuildProfile,
+    #[serde(default)]
+    pub distribution: ExportDistribution,
     pub project: ExportProjectMetadata,
     pub entry: ExportEntryPoint,
     pub content_root: String,
     pub asset_bundles: Vec<ExportAssetBundleRef>,
     pub save_namespace: String,
     pub feature_flags: ExportFeatureFlags,
+    #[serde(default)]
+    pub license_outputs: ExportLicenseOutputs,
+    #[serde(default)]
+    pub included_assets: Vec<ExportIncludedAsset>,
+    #[serde(default)]
+    pub validation_policy: ExportValidationPolicy,
     #[serde(default)]
     pub content_hashes: Vec<ExportContentHash>,
 }
@@ -25,6 +33,40 @@ pub struct ExportManifest {
 pub enum ExportBuildProfile {
     Development,
     Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportDistributionMode {
+    PrivatePlaytest,
+    InternalTeam,
+    PublicFree,
+    PublicCommercial,
+    CommunityShared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDistribution {
+    pub project_default_mode: ExportDistributionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_override_mode: Option<ExportDistributionMode>,
+}
+
+impl Default for ExportDistribution {
+    fn default() -> Self {
+        Self {
+            project_default_mode: ExportDistributionMode::PrivatePlaytest,
+            export_override_mode: None,
+        }
+    }
+}
+
+impl ExportDistribution {
+    pub fn effective_mode(&self) -> ExportDistributionMode {
+        self.export_override_mode
+            .unwrap_or(self.project_default_mode)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,15 +134,140 @@ pub enum ExportContentHashAlgorithm {
     Sha256,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportLicenseOutputs {
+    pub credits_path: String,
+    pub licenses_path: String,
+    pub include_machine_readable_manifest: bool,
+}
+
+impl Default for ExportLicenseOutputs {
+    fn default() -> Self {
+        Self {
+            credits_path: "CREDITS.md".to_string(),
+            licenses_path: "LICENSES.txt".to_string(),
+            include_machine_readable_manifest: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportIncludedAsset {
+    pub asset_id: String,
+    pub name: String,
+    pub kind: crate::AssetKind,
+    pub files: Vec<ExportIncludedAssetFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<crate::AssetProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<crate::AssetLicenseMetadata>,
+    #[serde(default)]
+    pub license_status: crate::AssetLicenseStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportIncludedAssetFile {
+    pub path: String,
+    pub role: crate::AssetFileRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportValidationPolicy {
+    pub warn_by_default: bool,
+    pub hard_blockers: Vec<ExportLicensePolicyCode>,
+}
+
+impl Default for ExportValidationPolicy {
+    fn default() -> Self {
+        Self {
+            warn_by_default: true,
+            hard_blockers: vec![
+                ExportLicensePolicyCode::RedistributionNotAllowed,
+                ExportLicensePolicyCode::CommercialUseNotAllowedForDistribution,
+            ],
+        }
+    }
+}
+
+impl ExportValidationPolicy {
+    fn severity_for(&self, code: ExportLicensePolicyCode) -> ExportLicensePolicySeverity {
+        if self.hard_blockers.contains(&code) {
+            ExportLicensePolicySeverity::Blocker
+        } else {
+            ExportLicensePolicySeverity::Warning
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportLicensePolicyCode {
+    MissingLicenseMetadata,
+    MissingProvenance,
+    RedistributionNotAllowed,
+    CommercialUseNotAllowedForDistribution,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportLicensePolicySeverity {
+    Warning,
+    Blocker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportLicensePolicyRecord {
+    pub code: ExportLicensePolicyCode,
+    pub severity: ExportLicensePolicySeverity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportManifestValidationError {
-    UnsupportedSchemaVersion { actual: u32 },
-    EmptyField { owner: String, field: &'static str },
-    EmptyGameTypeTargets { project_id: String },
+    UnsupportedSchemaVersion {
+        actual: u32,
+    },
+    EmptyField {
+        owner: String,
+        field: &'static str,
+    },
+    EmptyGameTypeTargets {
+        project_id: String,
+    },
     EmptyAssetBundles,
-    DuplicateAssetBundleId { id: String },
-    InvalidRelativePath { owner: String, path: String },
-    InvalidSaveNamespace { save_namespace: String },
+    DuplicateAssetBundleId {
+        id: String,
+    },
+    InvalidRelativePath {
+        owner: String,
+        path: String,
+    },
+    InvalidSaveNamespace {
+        save_namespace: String,
+    },
+    DuplicateIncludedAssetId {
+        asset_id: String,
+    },
+    EmptyIncludedAssetFiles {
+        asset_id: String,
+    },
+    DuplicateLicensePolicyCode {
+        code: ExportLicensePolicyCode,
+    },
+    LicensePolicyBlocker {
+        code: ExportLicensePolicyCode,
+        asset_id: Option<String>,
+        message: String,
+    },
 }
 
 impl fmt::Display for ExportManifestValidationError {
@@ -131,6 +298,28 @@ impl fmt::Display for ExportManifestValidationError {
                 formatter,
                 "save namespace `{save_namespace}` must use letters, numbers, dot, hyphen, or underscore"
             ),
+            Self::DuplicateIncludedAssetId { asset_id } => {
+                write!(formatter, "duplicate included export asset id `{asset_id}`")
+            }
+            Self::EmptyIncludedAssetFiles { asset_id } => write!(
+                formatter,
+                "included export asset `{asset_id}` needs at least one shipped file"
+            ),
+            Self::DuplicateLicensePolicyCode { code } => {
+                write!(formatter, "duplicate export license policy code `{code:?}`")
+            }
+            Self::LicensePolicyBlocker {
+                code,
+                asset_id,
+                message,
+            } => write!(
+                formatter,
+                "export license policy blocker {code:?}{}: {message}",
+                asset_id
+                    .as_ref()
+                    .map(|id| format!(" for asset `{id}`"))
+                    .unwrap_or_default()
+            ),
         }
     }
 }
@@ -151,9 +340,80 @@ impl ExportManifest {
         validate_package_path("export manifest contentRoot", &self.content_root)?;
         validate_save_namespace(&self.save_namespace)?;
         validate_asset_bundles(&self.asset_bundles)?;
+        self.license_outputs.validate()?;
+        validate_included_assets(&self.included_assets)?;
+        self.validation_policy.validate()?;
         validate_content_hashes(&self.content_hashes)?;
+        validate_license_policy_records(&self.license_policy_records())?;
 
         Ok(())
+    }
+
+    pub fn effective_distribution_mode(&self) -> ExportDistributionMode {
+        self.distribution.effective_mode()
+    }
+
+    pub fn license_policy_records(&self) -> Vec<ExportLicensePolicyRecord> {
+        let distribution_mode = self.effective_distribution_mode();
+        let mut records = Vec::new();
+
+        for asset in &self.included_assets {
+            if asset.license.is_none()
+                || matches!(
+                    asset.license_status,
+                    crate::AssetLicenseStatus::Unknown | crate::AssetLicenseStatus::Incomplete
+                )
+            {
+                records.push(ExportLicensePolicyRecord {
+                    code: ExportLicensePolicyCode::MissingLicenseMetadata,
+                    severity: self
+                        .validation_policy
+                        .severity_for(ExportLicensePolicyCode::MissingLicenseMetadata),
+                    asset_id: Some(asset.asset_id.clone()),
+                    message: "Asset license metadata is missing or incomplete.".to_string(),
+                });
+            }
+
+            if asset.provenance.is_none() {
+                records.push(ExportLicensePolicyRecord {
+                    code: ExportLicensePolicyCode::MissingProvenance,
+                    severity: self
+                        .validation_policy
+                        .severity_for(ExportLicensePolicyCode::MissingProvenance),
+                    asset_id: Some(asset.asset_id.clone()),
+                    message: "Asset provenance is missing.".to_string(),
+                });
+            }
+
+            if let Some(license) = &asset.license {
+                if license.redistribution_allowed == Some(false) {
+                    records.push(ExportLicensePolicyRecord {
+                        code: ExportLicensePolicyCode::RedistributionNotAllowed,
+                        severity: self
+                            .validation_policy
+                            .severity_for(ExportLicensePolicyCode::RedistributionNotAllowed),
+                        asset_id: Some(asset.asset_id.clone()),
+                        message: "Asset license explicitly disallows redistribution.".to_string(),
+                    });
+                }
+
+                if distribution_mode == ExportDistributionMode::PublicCommercial
+                    && license.commercial_use_allowed == Some(false)
+                {
+                    records.push(ExportLicensePolicyRecord {
+                        code: ExportLicensePolicyCode::CommercialUseNotAllowedForDistribution,
+                        severity: self.validation_policy.severity_for(
+                            ExportLicensePolicyCode::CommercialUseNotAllowedForDistribution,
+                        ),
+                        asset_id: Some(asset.asset_id.clone()),
+                        message: "Commercial export mode is incompatible with this asset license."
+                            .to_string(),
+                    });
+                }
+            }
+        }
+
+        records
     }
 }
 
@@ -193,11 +453,72 @@ impl ExportContentHash {
     }
 }
 
+impl ExportLicenseOutputs {
+    fn validate(&self) -> Result<(), ExportManifestValidationError> {
+        validate_package_path("export credits output", &self.credits_path)?;
+        validate_package_path("export licenses output", &self.licenses_path)
+    }
+}
+
+impl ExportIncludedAsset {
+    fn validate(&self) -> Result<(), ExportManifestValidationError> {
+        validate_required_text("included export asset", "assetId", &self.asset_id)?;
+        validate_required_text("included export asset", "name", &self.name)?;
+
+        if self.files.is_empty() {
+            return Err(ExportManifestValidationError::EmptyIncludedAssetFiles {
+                asset_id: self.asset_id.clone(),
+            });
+        }
+
+        for file in &self.files {
+            file.validate(&self.asset_id)?;
+        }
+
+        Ok(())
+    }
+}
+
+impl ExportIncludedAssetFile {
+    fn validate(&self, asset_id: &str) -> Result<(), ExportManifestValidationError> {
+        validate_package_path(format!("included export asset `{asset_id}`"), &self.path)?;
+        if let Some(hash) = &self.content_hash {
+            validate_required_text(
+                format!("included export asset `{asset_id}` file"),
+                "contentHash",
+                hash,
+            )?;
+        }
+
+        Ok(())
+    }
+}
+
+impl ExportValidationPolicy {
+    fn validate(&self) -> Result<(), ExportManifestValidationError> {
+        let mut seen = HashSet::new();
+
+        for code in &self.hard_blockers {
+            if !seen.insert(*code) {
+                return Err(ExportManifestValidationError::DuplicateLicensePolicyCode {
+                    code: *code,
+                });
+            }
+        }
+
+        Ok(())
+    }
+}
+
 pub fn sample_export_manifest() -> ExportManifest {
     ExportManifest {
         schema_version: EXPORT_MANIFEST_SCHEMA_VERSION,
         engine_version: env!("CARGO_PKG_VERSION").to_string(),
         build_profile: ExportBuildProfile::Development,
+        distribution: ExportDistribution {
+            project_default_mode: ExportDistributionMode::PublicFree,
+            export_override_mode: None,
+        },
         project: ExportProjectMetadata {
             id: "starter-village".to_string(),
             name: "Starter Village".to_string(),
@@ -246,6 +567,90 @@ pub fn sample_export_manifest() -> ExportManifest {
             particles: true,
             online_services: false,
         },
+        license_outputs: ExportLicenseOutputs::default(),
+        included_assets: vec![
+            ExportIncludedAsset {
+                asset_id: "sprite.hero.generated-placeholder".to_string(),
+                name: "Generated Placeholder Hero".to_string(),
+                kind: crate::AssetKind::SpriteSource,
+                files: vec![
+                    ExportIncludedAssetFile {
+                        path: "assets/generated/placeholder-hero.png".to_string(),
+                        role: crate::AssetFileRole::Source,
+                        content_hash: Some("sha256:placeholder-hero-png".to_string()),
+                    },
+                    ExportIncludedAssetFile {
+                        path: "generators/placeholder-hero.generator-recipe.json".to_string(),
+                        role: crate::AssetFileRole::GeneratedRecipe,
+                        content_hash: Some("sha256:placeholder-hero-recipe".to_string()),
+                    },
+                ],
+                provenance: Some(crate::AssetProvenance {
+                    author: Some("Tiles Engine".to_string()),
+                    source_url: None,
+                    created_with_tiles_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    derived_from_asset_id: None,
+                    derived_from_version: None,
+                    generated_by: Some("tiles-engine.starter.placeholder-character.v0".to_string()),
+                    generator_version: Some("0".to_string()),
+                    seed: Some("placeholder-hero-001".to_string()),
+                    generator_recipe_id: Some("generator-recipe.placeholder-hero".to_string()),
+                    generator_recipe_path: Some(
+                        "generators/placeholder-hero.generator-recipe.json".to_string(),
+                    ),
+                    generator_parameters_hash: Some("fnv1a64:placeholder".to_string()),
+                }),
+                license: Some(crate::AssetLicenseMetadata {
+                    id: Some("CC0-1.0".to_string()),
+                    name: Some("Creative Commons Zero v1.0 Universal".to_string()),
+                    commercial_use_allowed: Some(true),
+                    redistribution_allowed: Some(true),
+                }),
+                license_status: crate::AssetLicenseStatus::Complete,
+            },
+            ExportIncludedAsset {
+                asset_id: "rule.starter.terrain-auto-tiles".to_string(),
+                name: "Starter Terrain Auto-Tile Rules".to_string(),
+                kind: crate::AssetKind::Rule,
+                files: vec![
+                    ExportIncludedAssetFile {
+                        path: "rules/starter-terrain.auto-tile-rules.json".to_string(),
+                        role: crate::AssetFileRole::Metadata,
+                        content_hash: Some("sha256:starter-terrain-rules".to_string()),
+                    },
+                    ExportIncludedAssetFile {
+                        path: "assets/generated/starter-terrain.png".to_string(),
+                        role: crate::AssetFileRole::Source,
+                        content_hash: Some("sha256:starter-terrain-png".to_string()),
+                    },
+                ],
+                provenance: Some(crate::AssetProvenance {
+                    author: Some("Tiles Engine".to_string()),
+                    source_url: None,
+                    created_with_tiles_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    derived_from_asset_id: Some("template.top-down-adventure.starter".to_string()),
+                    derived_from_version: Some("0".to_string()),
+                    generated_by: Some("tiles-engine.starter.terrain.v0".to_string()),
+                    generator_version: Some("0".to_string()),
+                    seed: Some("starter-village-terrain-001".to_string()),
+                    generator_recipe_id: Some(
+                        "generator-recipe.starter-terrain.village".to_string(),
+                    ),
+                    generator_recipe_path: Some(
+                        "generators/starter-terrain.generator-recipe.json".to_string(),
+                    ),
+                    generator_parameters_hash: Some("fnv1a64:terrain".to_string()),
+                }),
+                license: Some(crate::AssetLicenseMetadata {
+                    id: Some("CC0-1.0".to_string()),
+                    name: Some("Creative Commons Zero v1.0 Universal".to_string()),
+                    commercial_use_allowed: Some(true),
+                    redistribution_allowed: Some(true),
+                }),
+                license_status: crate::AssetLicenseStatus::Complete,
+            },
+        ],
+        validation_policy: ExportValidationPolicy::default(),
         content_hashes: vec![ExportContentHash {
             path: "asset-registry.json".to_string(),
             algorithm: ExportContentHashAlgorithm::Sha256,
@@ -281,6 +686,41 @@ fn validate_content_hashes(
 ) -> Result<(), ExportManifestValidationError> {
     for hash in hashes {
         hash.validate()?;
+    }
+
+    Ok(())
+}
+
+fn validate_included_assets(
+    assets: &[ExportIncludedAsset],
+) -> Result<(), ExportManifestValidationError> {
+    let mut seen_ids = HashSet::new();
+
+    for asset in assets {
+        asset.validate()?;
+
+        if !seen_ids.insert(asset.asset_id.as_str()) {
+            return Err(ExportManifestValidationError::DuplicateIncludedAssetId {
+                asset_id: asset.asset_id.clone(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_license_policy_records(
+    records: &[ExportLicensePolicyRecord],
+) -> Result<(), ExportManifestValidationError> {
+    if let Some(record) = records
+        .iter()
+        .find(|record| record.severity == ExportLicensePolicySeverity::Blocker)
+    {
+        return Err(ExportManifestValidationError::LicensePolicyBlocker {
+            code: record.code,
+            asset_id: record.asset_id.clone(),
+            message: record.message.clone(),
+        });
     }
 
     Ok(())
@@ -383,6 +823,16 @@ mod tests {
         assert_eq!(manifest.entry.map_id, "map.village");
         assert_eq!(manifest.content_root, "content");
         assert!(manifest.feature_flags.saves);
+        assert_eq!(
+            manifest.effective_distribution_mode(),
+            ExportDistributionMode::PublicFree
+        );
+        assert_eq!(manifest.license_outputs.credits_path, "CREDITS.md");
+        assert!(manifest
+            .included_assets
+            .iter()
+            .any(|asset| asset.asset_id == "sprite.hero.generated-placeholder"));
+        assert!(manifest.license_policy_records().is_empty());
     }
 
     #[test]
@@ -428,6 +878,76 @@ mod tests {
     }
 
     #[test]
+    fn license_policy_warns_for_missing_license_or_provenance() {
+        let mut manifest = sample_export_manifest();
+        manifest.included_assets[0].license = None;
+        manifest.included_assets[0].license_status = crate::AssetLicenseStatus::Incomplete;
+        manifest.included_assets[1].provenance = None;
+
+        let records = manifest.license_policy_records();
+
+        assert!(records.iter().any(|record| {
+            record.code == ExportLicensePolicyCode::MissingLicenseMetadata
+                && record.severity == ExportLicensePolicySeverity::Warning
+        }));
+        assert!(records.iter().any(|record| {
+            record.code == ExportLicensePolicyCode::MissingProvenance
+                && record.severity == ExportLicensePolicySeverity::Warning
+        }));
+        manifest
+            .validate()
+            .expect("warn-only license records should not block export");
+    }
+
+    #[test]
+    fn license_policy_blocks_explicit_redistribution_denial() {
+        let mut manifest = sample_export_manifest();
+        manifest.included_assets[0]
+            .license
+            .as_mut()
+            .expect("sample has license")
+            .redistribution_allowed = Some(false);
+
+        assert!(matches!(
+            manifest.validate(),
+            Err(ExportManifestValidationError::LicensePolicyBlocker {
+                code: ExportLicensePolicyCode::RedistributionNotAllowed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn license_policy_blocks_commercial_export_when_asset_disallows_commercial_use() {
+        let mut manifest = sample_export_manifest();
+        manifest.distribution.project_default_mode = ExportDistributionMode::PublicCommercial;
+        manifest.included_assets[0]
+            .license
+            .as_mut()
+            .expect("sample has license")
+            .commercial_use_allowed = Some(false);
+
+        assert!(matches!(
+            manifest.validate(),
+            Err(ExportManifestValidationError::LicensePolicyBlocker {
+                code: ExportLicensePolicyCode::CommercialUseNotAllowedForDistribution,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_duplicate_included_asset_ids() {
+        let mut manifest = sample_export_manifest();
+        manifest.included_assets[1].asset_id = manifest.included_assets[0].asset_id.clone();
+
+        assert!(matches!(
+            manifest.validate(),
+            Err(ExportManifestValidationError::DuplicateIncludedAssetId { .. })
+        ));
+    }
+
+    #[test]
     fn missing_content_hashes_default_to_empty_list() {
         let json = r#"{
           "schemaVersion": 0,
@@ -466,6 +986,12 @@ mod tests {
             .validate()
             .expect("manifest without content hashes should validate");
         assert!(manifest.content_hashes.is_empty());
+        assert_eq!(
+            manifest.effective_distribution_mode(),
+            ExportDistributionMode::PrivatePlaytest
+        );
+        assert_eq!(manifest.license_outputs.licenses_path, "LICENSES.txt");
+        assert!(manifest.included_assets.is_empty());
     }
 
     #[test]

@@ -28,6 +28,19 @@
       "type": "string",
       "enum": ["development", "release"]
     },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectDefaultMode"],
+      "properties": {
+        "projectDefaultMode": {
+          "$ref": "#/$defs/distributionMode"
+        },
+        "exportOverrideMode": {
+          "$ref": "#/$defs/distributionMode"
+        }
+      }
+    },
     "project": {
       "type": "object",
       "additionalProperties": false,
@@ -140,6 +153,94 @@
         }
       }
     },
+    "licenseOutputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "creditsPath",
+        "licensesPath",
+        "includeMachineReadableManifest"
+      ],
+      "properties": {
+        "creditsPath": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "licensesPath": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "includeMachineReadableManifest": {
+          "type": "boolean"
+        }
+      }
+    },
+    "includedAssets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["assetId", "name", "kind", "files", "licenseStatus"],
+        "properties": {
+          "assetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/$defs/assetKind"
+          },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "role"],
+              "properties": {
+                "path": {
+                  "$ref": "#/$defs/relativePath"
+                },
+                "role": {
+                  "$ref": "#/$defs/assetFileRole"
+                },
+                "contentHash": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "provenance": {
+            "$ref": "#/$defs/provenance"
+          },
+          "license": {
+            "$ref": "#/$defs/license"
+          },
+          "licenseStatus": {
+            "$ref": "#/$defs/licenseStatus"
+          }
+        }
+      }
+    },
+    "validationPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["warnByDefault", "hardBlockers"],
+      "properties": {
+        "warnByDefault": {
+          "type": "boolean"
+        },
+        "hardBlockers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/licensePolicyCode"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
     "contentHashes": {
       "type": "array",
       "items": {
@@ -163,6 +264,126 @@
     }
   },
   "$defs": {
+    "distributionMode": {
+      "type": "string",
+      "enum": [
+        "privatePlaytest",
+        "internalTeam",
+        "publicFree",
+        "publicCommercial",
+        "communityShared"
+      ]
+    },
+    "assetKind": {
+      "type": "string",
+      "enum": [
+        "sprite",
+        "spriteSource",
+        "spriteFrame",
+        "tileSet",
+        "animationClip",
+        "map",
+        "scene",
+        "world",
+        "dialogue",
+        "triggerActions",
+        "rule",
+        "assetPack"
+      ]
+    },
+    "assetFileRole": {
+      "type": "string",
+      "enum": [
+        "source",
+        "bakedOutput",
+        "thumbnail",
+        "metadata",
+        "generatedRecipe",
+        "other"
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "createdWithTilesVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "derivedFromAssetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "derivedFromVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generatedBy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generatorVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generatorRecipeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generatorRecipePath": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "generatorParametersHash": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "license": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commercialUseAllowed": {
+          "type": "boolean"
+        },
+        "redistributionAllowed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "licenseStatus": {
+      "type": "string",
+      "enum": ["unknown", "incomplete", "complete", "restricted"]
+    },
+    "licensePolicyCode": {
+      "type": "string",
+      "enum": [
+        "missingLicenseMetadata",
+        "missingProvenance",
+        "redistributionNotAllowed",
+        "commercialUseNotAllowedForDistribution"
+      ]
+    },
     "relativePath": {
       "type": "string",
       "minLength": 1,
