@@ -45,6 +45,7 @@ Each `SpriteInstance` contains:
 - Tint.
 - Horizontal flip.
 - Vertical flip.
+- Rotation in radians.
 
 Source references include:
 
@@ -93,6 +94,8 @@ Reusable overlay primitive conversion is described in
 [overlay-primitive-library-mvp.md](overlay-primitive-library-mvp.md).
 Bitmap overlay labels are described in
 [bitmap-font-overlay-labels-mvp.md](bitmap-font-overlay-labels-mvp.md).
+Rotated line overlays are described in
+[rotated-overlay-line-primitives-mvp.md](rotated-overlay-line-primitives-mvp.md).
 The move-only transform gizmo prototype is described in
 [transform-gizmo-overlay-prototype.md](transform-gizmo-overlay-prototype.md).
 

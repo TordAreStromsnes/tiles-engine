@@ -51,6 +51,7 @@ struct VertexIn {
     @location(3) color: vec4<f32>,
     @location(4) uv_origin: vec2<f32>,
     @location(5) uv_size: vec2<f32>,
+    @location(6) rotation: vec2<f32>,
 };
 
 struct VertexOut {
@@ -68,7 +69,12 @@ var atlas_sampler: sampler;
 @vertex
 fn vs_main(vertex: VertexIn) -> VertexOut {
     var out: VertexOut;
-    out.clip_position = vec4<f32>(vertex.position * vertex.scale + vertex.offset, 0.0, 1.0);
+    let scaled = vertex.position * vertex.scale;
+    let rotated = vec2<f32>(
+        scaled.x * vertex.rotation.x - scaled.y * vertex.rotation.y,
+        scaled.x * vertex.rotation.y + scaled.y * vertex.rotation.x,
+    );
+    out.clip_position = vec4<f32>(rotated + vertex.offset, 0.0, 1.0);
     out.color = vertex.color;
     out.uv = (vertex.position + vec2<f32>(0.5, 0.5)) * vertex.uv_size + vertex.uv_origin;
     return out;
@@ -106,15 +112,17 @@ struct InstanceRaw {
     color: [f32; 4],
     uv_origin: [f32; 2],
     uv_size: [f32; 2],
+    rotation: [f32; 2],
 }
 
 impl InstanceRaw {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         1 => Float32x2,
         2 => Float32x2,
         3 => Float32x4,
         4 => Float32x2,
-        5 => Float32x2
+        5 => Float32x2,
+        6 => Float32x2
     ];
 
     fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -748,6 +756,10 @@ fn build_batch_instances(
                 color: instance.tint,
                 uv_origin: uv_origin(instance.source.source_rect, &atlas),
                 uv_size: uv_size(instance.source.source_rect, &atlas),
+                rotation: [
+                    instance.rotation_radians.cos(),
+                    instance.rotation_radians.sin(),
+                ],
             });
         }
 
@@ -1043,5 +1055,39 @@ mod tests {
             .groups
             .iter()
             .any(|group| group.atlas_id == PREVIEW_TEXT_ATLAS_ID));
+    }
+
+    #[test]
+    fn build_batch_instances_encodes_sprite_rotation() {
+        let batch = tiles_renderer::OverlayPrimitiveBatch {
+            id: "test.overlay".to_string(),
+            primitives: vec![tiles_renderer::OverlayPrimitive {
+                id: "test.diagonal".to_string(),
+                shape: tiles_renderer::OverlayPrimitiveShape::Line {
+                    start: [0.0, 0.0],
+                    end: [1.0, 1.0],
+                    thickness: 0.1,
+                },
+                style: tiles_renderer::OverlayStyle {
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    layer: 1,
+                    depth: 0.0,
+                },
+            }],
+        }
+        .to_sprite_batch()
+        .expect("diagonal line should convert");
+        let atlases = preview_texture_atlases()
+            .into_iter()
+            .map(|atlas| (atlas.id.clone(), atlas))
+            .collect::<HashMap<_, _>>();
+        let groups = build_batch_instances(
+            &batch,
+            &preview_snapshot(&default_preview_scene(), 0.0).camera,
+            &atlases,
+        );
+
+        assert!((groups.instances[0].rotation[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.0001);
+        assert!((groups.instances[0].rotation[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.0001);
     }
 }

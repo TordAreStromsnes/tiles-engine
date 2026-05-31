@@ -26,9 +26,10 @@ V0 supports:
 - `rectOutline`: center, size, and thickness.
 - `crosshair`: center, size, and thickness.
 
-Lines are axis-aligned in V0 because the current `SpriteInstance` contract does
-not include rotation. Diagonal/vector lines are tracked separately in #82.
-The text/vector design is captured in
+Lines now support diagonal segments by converting to rotated quads. That slice is
+documented in
+[rotated-overlay-line-primitives-mvp.md](rotated-overlay-line-primitives-mvp.md).
+The broader text/vector design is captured in
 [overlay-text-vector-primitives-design.md](overlay-text-vector-primitives-design.md).
 
 ## Style
@@ -60,7 +61,7 @@ The current native preview selection outline and origin marker now use:
 ## Current Limits
 
 - No rich text, localization, kerning, wrapping, or SDF text yet.
-- No diagonal lines or arbitrary vector paths.
+- No arbitrary vector paths, arrowheads, caps, joins, or tessellated shapes.
 - No hit testing.
 - No transform handles yet.
 - Screen-space/fixed-pixel sizing exists for text labels only.
