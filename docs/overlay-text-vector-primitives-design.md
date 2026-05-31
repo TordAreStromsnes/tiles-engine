@@ -128,7 +128,8 @@ may anchor in world space while keeping glyph size in screen pixels.
 ## First Implementation Slices
 
 1. Prototype bitmap-font overlay text labels. Implemented by #105.
-2. Prototype rotated line overlay primitives for diagonal vectors.
+2. Prototype rotated line overlay primitives for diagonal vectors. Implemented
+   by #106.
 3. Revisit SDF text after texture upload, atlas hot reload, and renderer
    material boundaries are more mature.
 

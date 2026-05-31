@@ -84,6 +84,8 @@ pub struct SpriteInstance {
     pub tint: [f32; 4],
     pub flip_x: bool,
     pub flip_y: bool,
+    #[serde(default)]
+    pub rotation_radians: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +395,7 @@ pub enum SpriteBatchValidationError {
     InvalidPosition { instance_id: String },
     InvalidSize { instance_id: String },
     InvalidDepth { instance_id: String },
+    InvalidRotation { instance_id: String },
     InvalidTint { instance_id: String },
 }
 
@@ -415,7 +418,6 @@ pub enum OverlayPrimitiveValidationError {
     InvalidThickness { id: String },
     InvalidStyleColor { id: String },
     InvalidStyleDepth { id: String },
-    DiagonalLineUnsupported { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -554,12 +556,6 @@ impl fmt::Display for OverlayPrimitiveValidationError {
                 write!(
                     formatter,
                     "overlay primitive '{id}' has an invalid style depth"
-                )
-            }
-            Self::DiagonalLineUnsupported { id } => {
-                write!(
-                    formatter,
-                    "overlay primitive '{id}' uses a diagonal line; V0 supports axis-aligned lines"
                 )
             }
         }
@@ -1231,6 +1227,12 @@ impl SpriteInstance {
             });
         }
 
+        if !self.rotation_radians.is_finite() {
+            return Err(SpriteBatchValidationError::InvalidRotation {
+                instance_id: self.id.clone(),
+            });
+        }
+
         if self
             .tint
             .iter()
@@ -1319,14 +1321,12 @@ impl OverlayPrimitive {
                 end,
                 thickness,
             } => {
-                let (position, size) = axis_aligned_line_rect(&self.id, start, end, thickness)?;
-                instances.push(overlay_sprite_instance(
-                    self.id.clone(),
-                    position,
-                    size,
-                    self.style,
-                    0.0,
-                ));
+                let (position, size, rotation_radians) =
+                    line_rect(&self.id, start, end, thickness)?;
+                let mut instance =
+                    overlay_sprite_instance(self.id.clone(), position, size, self.style, 0.0);
+                instance.rotation_radians = rotation_radians;
+                instances.push(instance);
             }
             OverlayPrimitiveShape::RectOutline {
                 center,
@@ -1409,7 +1409,7 @@ impl OverlayPrimitiveShape {
                 validate_point(id, *start)?;
                 validate_point(id, *end)?;
                 validate_thickness(id, *thickness)?;
-                axis_aligned_line_rect(id, *start, *end, *thickness)?;
+                line_rect(id, *start, *end, *thickness)?;
             }
             Self::RectOutline {
                 center,
@@ -1581,6 +1581,7 @@ impl OverlayTextLabel {
                     tint: self.color,
                     flip_x: false,
                     flip_y: false,
+                    rotation_radians: 0.0,
                 });
             }
 
@@ -2703,6 +2704,7 @@ pub fn preview_sprite_batch(scene: &PreviewScene, elapsed_seconds: f32) -> Sprit
                 },
                 flip_x: false,
                 flip_y: false,
+                rotation_radians: 0.0,
             });
         }
     }
@@ -2726,6 +2728,7 @@ pub fn preview_sprite_batch(scene: &PreviewScene, elapsed_seconds: f32) -> Sprit
         tint: scene.sprite.color,
         flip_x: false,
         flip_y: false,
+        rotation_radians: 0.0,
     });
 
     SpriteBatch {
@@ -2812,6 +2815,7 @@ fn overlay_sprite_instance(
         tint: style.color,
         flip_x: false,
         flip_y: false,
+        rotation_radians: 0.0,
     }
 }
 
@@ -3118,32 +3122,27 @@ fn bitmap_rows_for_character(character: char) -> [u8; 7] {
     }
 }
 
-fn axis_aligned_line_rect(
+fn line_rect(
     id: &str,
     start: [f32; 2],
     end: [f32; 2],
     thickness: f32,
-) -> Result<([f32; 2], [f32; 2]), OverlayPrimitiveValidationError> {
+) -> Result<([f32; 2], [f32; 2], f32), OverlayPrimitiveValidationError> {
     const EPSILON: f32 = 0.0001;
 
-    let delta_x = (end[0] - start[0]).abs();
-    let delta_y = (end[1] - start[1]).abs();
+    let delta_x = end[0] - start[0];
+    let delta_y = end[1] - start[1];
+    let length = (delta_x * delta_x + delta_y * delta_y).sqrt();
 
-    if delta_x <= EPSILON && delta_y <= EPSILON {
+    if length <= EPSILON {
         return Err(OverlayPrimitiveValidationError::InvalidSize { id: id.to_string() });
     }
 
-    if delta_x > EPSILON && delta_y > EPSILON {
-        return Err(OverlayPrimitiveValidationError::DiagonalLineUnsupported {
-            id: id.to_string(),
-        });
-    }
-
-    if delta_x <= EPSILON {
-        Ok(([start[0], (start[1] + end[1]) * 0.5], [thickness, delta_y]))
-    } else {
-        Ok(([(start[0] + end[0]) * 0.5, start[1]], [delta_x, thickness]))
-    }
+    Ok((
+        [(start[0] + end[0]) * 0.5, (start[1] + end[1]) * 0.5],
+        [length, thickness],
+        delta_y.atan2(delta_x),
+    ))
 }
 
 fn validate_point(id: &str, point: [f32; 2]) -> Result<(), OverlayPrimitiveValidationError> {
@@ -3489,6 +3488,7 @@ mod tests {
         assert!(json.contains("schemaVersion"));
         assert!(json.contains("atlasId"));
         assert!(json.contains("flipX"));
+        assert!(json.contains("rotationRadians"));
     }
 
     #[test]
@@ -3588,10 +3588,39 @@ mod tests {
         assert_eq!(sprite_batch.instances.len(), 2);
         assert_eq!(sprite_batch.instances[1].position, [1.0, 2.0]);
         assert_eq!(sprite_batch.instances[1].size, [4.0, 0.2]);
+        assert_eq!(sprite_batch.instances[1].rotation_radians, 0.0);
     }
 
     #[test]
-    fn overlay_primitives_reject_diagonal_lines_for_v0() {
+    fn overlay_vertical_line_converts_to_rotated_quad() {
+        let batch = OverlayPrimitiveBatch {
+            id: "test.overlay".to_string(),
+            primitives: vec![OverlayPrimitive {
+                id: "test.vertical".to_string(),
+                shape: OverlayPrimitiveShape::Line {
+                    start: [2.0, -1.0],
+                    end: [2.0, 3.0],
+                    thickness: 0.2,
+                },
+                style: test_overlay_style(9, 0.0),
+            }],
+        };
+
+        let sprite_batch = batch
+            .to_sprite_batch()
+            .expect("vertical line should convert");
+        let instance = sprite_batch
+            .instances
+            .first()
+            .expect("vertical line instance");
+
+        assert_eq!(instance.position, [2.0, 1.0]);
+        assert_eq!(instance.size, [4.0, 0.2]);
+        assert!((instance.rotation_radians - std::f32::consts::FRAC_PI_2).abs() < 0.0001);
+    }
+
+    #[test]
+    fn overlay_primitives_convert_diagonal_lines_to_rotated_quads() {
         let batch = OverlayPrimitiveBatch {
             id: "test.overlay".to_string(),
             primitives: vec![OverlayPrimitive {
@@ -3605,10 +3634,39 @@ mod tests {
             }],
         };
 
+        let sprite_batch = batch
+            .to_sprite_batch()
+            .expect("diagonal line should convert");
+        let instance = sprite_batch
+            .instances
+            .first()
+            .expect("diagonal line instance");
+
+        assert_eq!(instance.position, [0.5, 0.5]);
+        assert!((instance.size[0] - std::f32::consts::SQRT_2).abs() < 0.0001);
+        assert_eq!(instance.size[1], 0.1);
+        assert!((instance.rotation_radians - std::f32::consts::FRAC_PI_4).abs() < 0.0001);
+    }
+
+    #[test]
+    fn overlay_primitives_reject_zero_length_lines() {
+        let batch = OverlayPrimitiveBatch {
+            id: "test.overlay".to_string(),
+            primitives: vec![OverlayPrimitive {
+                id: "test.zero-length".to_string(),
+                shape: OverlayPrimitiveShape::Line {
+                    start: [1.0, 1.0],
+                    end: [1.0, 1.0],
+                    thickness: 0.1,
+                },
+                style: test_overlay_style(9, 0.0),
+            }],
+        };
+
         assert!(matches!(
             batch.to_sprite_batch(),
-            Err(OverlayPrimitiveValidationError::DiagonalLineUnsupported { id })
-                if id == "test.diagonal"
+            Err(OverlayPrimitiveValidationError::InvalidSize { id })
+                if id == "test.zero-length"
         ));
     }
 
@@ -4034,6 +4092,17 @@ mod tests {
     }
 
     #[test]
+    fn sprite_batch_validation_rejects_invalid_rotation() {
+        let mut batch = preview_sprite_batch(&default_preview_scene(), 0.0);
+        batch.instances[0].rotation_radians = f32::NAN;
+
+        assert!(matches!(
+            batch.validate(),
+            Err(SpriteBatchValidationError::InvalidRotation { .. })
+        ));
+    }
+
+    #[test]
     fn preview_texture_atlas_validates() {
         let atlas = preview_texture_atlas();
 
@@ -4133,6 +4202,7 @@ mod tests {
             tint: [1.0, 1.0, 1.0, 1.0],
             flip_x: false,
             flip_y: false,
+            rotation_radians: 0.0,
         }
     }
 
