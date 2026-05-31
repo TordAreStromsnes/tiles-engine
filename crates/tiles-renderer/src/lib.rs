@@ -6,6 +6,12 @@ pub const SPRITE_BATCH_SCHEMA_VERSION: u32 = 0;
 pub const PREVIEW_SNAPSHOT_SCHEMA_VERSION: u32 = 0;
 pub const PREVIEW_OVERLAY_ATLAS_ID: &str = "preview.overlay";
 pub const PREVIEW_OVERLAY_SPRITE_ID: &str = "overlay.selection";
+pub const PREVIEW_TEXT_ATLAS_ID: &str = "preview.overlay.text";
+pub const PREVIEW_TEXT_GLYPH_WIDTH: u32 = 5;
+pub const PREVIEW_TEXT_GLYPH_HEIGHT: u32 = 7;
+pub const PREVIEW_TEXT_GLYPH_PADDING: u32 = 1;
+pub const PREVIEW_TEXT_MAX_CHARS: usize = 64;
+const PREVIEW_TEXT_SUPPORTED_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;!?-_/#()[]+";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +215,65 @@ pub struct OverlayStyle {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OverlayTextLabelBatch {
+    pub id: String,
+    pub labels: Vec<OverlayTextLabel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayTextLabel {
+    pub id: String,
+    pub text: String,
+    pub anchor: OverlayTextAnchor,
+    pub color: [f32; 4],
+    pub layer: i32,
+    pub depth: f32,
+    pub scale: OverlayTextScale,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum OverlayTextAnchor {
+    World { position: [f32; 2] },
+    Screen { position: [f32; 2] },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum OverlayTextScale {
+    World { glyph_height: f32 },
+    Screen { glyph_height_pixels: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayTextLayoutContext {
+    pub camera: Camera2d,
+    pub surface_size: [f32; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewBitmapGlyph {
+    pub character: char,
+    pub sprite_id: String,
+    pub source_rect: TextureRect,
+    pub advance: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MoveGizmo {
     pub id: String,
     pub selection_id: String,
@@ -354,6 +419,21 @@ pub enum OverlayPrimitiveValidationError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum OverlayTextValidationError {
+    EmptyBatchId,
+    EmptyLabelId,
+    EmptyText { id: String },
+    TextTooLong { id: String, actual: usize },
+    UnsupportedCharacter { id: String, character: char },
+    InvalidAnchor { id: String },
+    InvalidColor { id: String },
+    InvalidDepth { id: String },
+    InvalidScale { id: String },
+    InvalidLayoutSurface,
+    InvalidLayoutCamera(Camera2dValidationError),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum MoveGizmoValidationError {
     EmptyGizmoId,
     EmptySelectionId,
@@ -487,6 +567,42 @@ impl fmt::Display for OverlayPrimitiveValidationError {
 }
 
 impl Error for OverlayPrimitiveValidationError {}
+
+impl fmt::Display for OverlayTextValidationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyBatchId => write!(formatter, "overlay text batch id cannot be empty"),
+            Self::EmptyLabelId => write!(formatter, "overlay text label id cannot be empty"),
+            Self::EmptyText { id } => write!(formatter, "overlay text label '{id}' is empty"),
+            Self::TextTooLong { id, actual } => write!(
+                formatter,
+                "overlay text label '{id}' has {actual} characters; max is {PREVIEW_TEXT_MAX_CHARS}"
+            ),
+            Self::UnsupportedCharacter { id, character } => write!(
+                formatter,
+                "overlay text label '{id}' uses unsupported character '{character}'"
+            ),
+            Self::InvalidAnchor { id } => {
+                write!(formatter, "overlay text label '{id}' has an invalid anchor")
+            }
+            Self::InvalidColor { id } => {
+                write!(formatter, "overlay text label '{id}' has an invalid color")
+            }
+            Self::InvalidDepth { id } => {
+                write!(formatter, "overlay text label '{id}' has an invalid depth")
+            }
+            Self::InvalidScale { id } => {
+                write!(formatter, "overlay text label '{id}' has an invalid scale")
+            }
+            Self::InvalidLayoutSurface => write!(formatter, "overlay text surface size is invalid"),
+            Self::InvalidLayoutCamera(error) => {
+                write!(formatter, "overlay text camera is invalid: {error:?}")
+            }
+        }
+    }
+}
+
+impl Error for OverlayTextValidationError {}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Camera2dValidationError {
@@ -1323,6 +1439,198 @@ impl OverlayPrimitiveShape {
     }
 }
 
+impl OverlayTextLayoutContext {
+    pub fn validate(&self) -> Result<(), OverlayTextValidationError> {
+        self.camera
+            .validate()
+            .map_err(OverlayTextValidationError::InvalidLayoutCamera)?;
+
+        if self
+            .surface_size
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(OverlayTextValidationError::InvalidLayoutSurface);
+        }
+
+        Ok(())
+    }
+}
+
+impl OverlayTextLabelBatch {
+    pub fn validate(&self) -> Result<(), OverlayTextValidationError> {
+        if self.id.trim().is_empty() {
+            return Err(OverlayTextValidationError::EmptyBatchId);
+        }
+
+        for label in &self.labels {
+            label.validate()?;
+        }
+
+        Ok(())
+    }
+
+    pub fn to_sprite_batch(
+        &self,
+        context: OverlayTextLayoutContext,
+    ) -> Result<SpriteBatch, OverlayTextValidationError> {
+        self.validate()?;
+        context.validate()?;
+
+        let mut instances = Vec::new();
+        for label in &self.labels {
+            label.add_sprite_instances(&mut instances, context)?;
+        }
+
+        Ok(SpriteBatch {
+            schema_version: SPRITE_BATCH_SCHEMA_VERSION,
+            id: self.id.clone(),
+            instances,
+        })
+    }
+}
+
+impl OverlayTextLabel {
+    pub fn validate(&self) -> Result<(), OverlayTextValidationError> {
+        if self.id.trim().is_empty() {
+            return Err(OverlayTextValidationError::EmptyLabelId);
+        }
+
+        if self.text.is_empty() {
+            return Err(OverlayTextValidationError::EmptyText {
+                id: self.id.clone(),
+            });
+        }
+
+        let character_count = self.text.chars().count();
+        if character_count > PREVIEW_TEXT_MAX_CHARS {
+            return Err(OverlayTextValidationError::TextTooLong {
+                id: self.id.clone(),
+                actual: character_count,
+            });
+        }
+
+        for character in self.text.chars() {
+            if canonical_text_character(character).is_none() {
+                return Err(OverlayTextValidationError::UnsupportedCharacter {
+                    id: self.id.clone(),
+                    character,
+                });
+            }
+        }
+
+        if !self.anchor.position().iter().all(|value| value.is_finite()) {
+            return Err(OverlayTextValidationError::InvalidAnchor {
+                id: self.id.clone(),
+            });
+        }
+
+        if self
+            .color
+            .iter()
+            .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+        {
+            return Err(OverlayTextValidationError::InvalidColor {
+                id: self.id.clone(),
+            });
+        }
+
+        if !self.depth.is_finite() {
+            return Err(OverlayTextValidationError::InvalidDepth {
+                id: self.id.clone(),
+            });
+        }
+
+        if !self.scale.glyph_height().is_finite() || self.scale.glyph_height() <= 0.0 {
+            return Err(OverlayTextValidationError::InvalidScale {
+                id: self.id.clone(),
+            });
+        }
+
+        Ok(())
+    }
+
+    fn add_sprite_instances(
+        &self,
+        instances: &mut Vec<SpriteInstance>,
+        context: OverlayTextLayoutContext,
+    ) -> Result<(), OverlayTextValidationError> {
+        let glyph_height = self.glyph_height_world(context);
+        let glyph_width =
+            glyph_height * PREVIEW_TEXT_GLYPH_WIDTH as f32 / PREVIEW_TEXT_GLYPH_HEIGHT as f32;
+        let advance = glyph_width + glyph_height * 0.18;
+        let anchor = self.anchor.world_position(context);
+        let mut cursor_x = anchor[0];
+
+        for (index, character) in self.text.chars().enumerate() {
+            let canonical = canonical_text_character(character).ok_or_else(|| {
+                OverlayTextValidationError::UnsupportedCharacter {
+                    id: self.id.clone(),
+                    character,
+                }
+            })?;
+
+            if canonical != ' ' {
+                instances.push(SpriteInstance {
+                    id: format!("{}.glyph.{index}", self.id),
+                    source: text_glyph_source_ref(canonical),
+                    position: [cursor_x + glyph_width * 0.5, anchor[1]],
+                    size: [glyph_width, glyph_height],
+                    layer: self.layer,
+                    depth: self.depth + index as f32 * 0.00001,
+                    tint: self.color,
+                    flip_x: false,
+                    flip_y: false,
+                });
+            }
+
+            cursor_x += advance;
+        }
+
+        Ok(())
+    }
+
+    fn glyph_height_world(&self, context: OverlayTextLayoutContext) -> f32 {
+        match self.scale {
+            OverlayTextScale::World { glyph_height } => glyph_height,
+            OverlayTextScale::Screen {
+                glyph_height_pixels,
+            } => context
+                .camera
+                .screen_delta_to_world_delta([0.0, glyph_height_pixels], context.surface_size)[1]
+                .abs(),
+        }
+    }
+}
+
+impl OverlayTextAnchor {
+    fn position(&self) -> [f32; 2] {
+        match self {
+            Self::World { position } | Self::Screen { position } => *position,
+        }
+    }
+
+    fn world_position(&self, context: OverlayTextLayoutContext) -> [f32; 2] {
+        match self {
+            Self::World { position } => *position,
+            Self::Screen { position } => context
+                .camera
+                .screen_to_world(*position, context.surface_size),
+        }
+    }
+}
+
+impl OverlayTextScale {
+    fn glyph_height(&self) -> f32 {
+        match self {
+            Self::World { glyph_height } => *glyph_height,
+            Self::Screen {
+                glyph_height_pixels,
+            } => *glyph_height_pixels,
+        }
+    }
+}
+
 impl MoveGizmo {
     pub fn validate(&self) -> Result<(), MoveGizmoValidationError> {
         if self.id.trim().is_empty() {
@@ -2090,8 +2398,78 @@ pub fn preview_overlay_texture_atlas() -> TextureAtlas {
     }
 }
 
+pub fn preview_text_texture_atlas() -> TextureAtlas {
+    let glyphs = preview_bitmap_font_glyphs();
+    let cell_width = PREVIEW_TEXT_GLYPH_WIDTH + PREVIEW_TEXT_GLYPH_PADDING;
+
+    TextureAtlas {
+        id: PREVIEW_TEXT_ATLAS_ID.to_string(),
+        size: TextureSize {
+            width: glyphs.len() as u32 * cell_width,
+            height: PREVIEW_TEXT_GLYPH_HEIGHT,
+        },
+        sampling: TextureSampling::nearest(),
+        sprites: glyphs
+            .into_iter()
+            .map(|glyph| TextureAtlasSprite {
+                id: glyph.sprite_id,
+                source_rect: glyph.source_rect,
+            })
+            .collect(),
+    }
+}
+
+pub fn preview_bitmap_font_glyphs() -> Vec<PreviewBitmapGlyph> {
+    let cell_width = PREVIEW_TEXT_GLYPH_WIDTH + PREVIEW_TEXT_GLYPH_PADDING;
+
+    PREVIEW_TEXT_SUPPORTED_CHARS
+        .chars()
+        .enumerate()
+        .map(|(index, character)| PreviewBitmapGlyph {
+            character,
+            sprite_id: text_glyph_sprite_id(character),
+            source_rect: TextureRect {
+                x: index as u32 * cell_width,
+                y: 0,
+                width: PREVIEW_TEXT_GLYPH_WIDTH,
+                height: PREVIEW_TEXT_GLYPH_HEIGHT,
+            },
+            advance: PREVIEW_TEXT_GLYPH_WIDTH as f32 + PREVIEW_TEXT_GLYPH_PADDING as f32,
+        })
+        .collect()
+}
+
+pub fn preview_text_atlas_pixels() -> Vec<u8> {
+    let atlas = preview_text_texture_atlas();
+    let mut pixels = vec![0; atlas.size.width as usize * atlas.size.height as usize * 4];
+
+    for glyph in preview_bitmap_font_glyphs() {
+        let rows = bitmap_rows_for_character(glyph.character);
+
+        for (row, mask) in rows.into_iter().enumerate() {
+            for column in 0..PREVIEW_TEXT_GLYPH_WIDTH {
+                let bit = 1 << (PREVIEW_TEXT_GLYPH_WIDTH - 1 - column);
+                if mask & bit == 0 {
+                    continue;
+                }
+
+                let x = glyph.source_rect.x + column;
+                let y = glyph.source_rect.y + row as u32;
+                let index = ((y * atlas.size.width + x) * 4) as usize;
+                pixels[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+
+    pixels
+}
+
 pub fn preview_texture_atlases() -> Vec<TextureAtlas> {
-    vec![preview_texture_atlas(), preview_overlay_texture_atlas()]
+    vec![
+        preview_texture_atlas(),
+        preview_overlay_texture_atlas(),
+        preview_text_texture_atlas(),
+    ]
 }
 
 pub fn preview_editor_overlay_batch(scene: &PreviewScene, elapsed_seconds: f32) -> SpriteBatch {
@@ -2132,6 +2510,48 @@ pub fn preview_editor_overlay_batch(scene: &PreviewScene, elapsed_seconds: f32) 
     }
     .to_sprite_batch()
     .expect("preview overlay primitives should convert")
+}
+
+pub fn preview_editor_text_label_batch(
+    scene: &PreviewScene,
+    elapsed_seconds: f32,
+) -> OverlayTextLabelBatch {
+    let sprite_position = sprite_position(scene, elapsed_seconds);
+
+    OverlayTextLabelBatch {
+        id: "preview.editor-text".to_string(),
+        labels: vec![
+            OverlayTextLabel {
+                id: "preview.text.selection-name".to_string(),
+                text: "Hero".to_string(),
+                anchor: OverlayTextAnchor::World {
+                    position: [
+                        sprite_position[0] - scene.sprite.size[0] * 0.5,
+                        sprite_position[1] + scene.sprite.size[1] * 0.84,
+                    ],
+                },
+                color: [1.0, 0.96, 0.68, 0.96],
+                layer: 1_002,
+                depth: 0.0,
+                scale: OverlayTextScale::Screen {
+                    glyph_height_pixels: 12.0,
+                },
+            },
+            OverlayTextLabel {
+                id: "preview.text.origin-label".to_string(),
+                text: "(0,0)".to_string(),
+                anchor: OverlayTextAnchor::World {
+                    position: [0.05, -0.08],
+                },
+                color: [1.0, 1.0, 1.0, 0.72],
+                layer: 1_002,
+                depth: 0.1,
+                scale: OverlayTextScale::Screen {
+                    glyph_height_pixels: 10.0,
+                },
+            },
+        ],
+    }
 }
 
 pub fn sample_preview_lighting() -> PreviewLighting {
@@ -2328,6 +2748,53 @@ fn overlay_source_ref() -> SpriteSourceRef {
     }
 }
 
+fn text_glyph_source_ref(character: char) -> SpriteSourceRef {
+    SpriteSourceRef {
+        atlas_id: PREVIEW_TEXT_ATLAS_ID.to_string(),
+        sprite_id: text_glyph_sprite_id(character),
+        source_rect: preview_bitmap_font_glyphs()
+            .into_iter()
+            .find(|glyph| glyph.character == character)
+            .map(|glyph| glyph.source_rect),
+    }
+}
+
+fn canonical_text_character(character: char) -> Option<char> {
+    let canonical = if character.is_ascii_lowercase() {
+        character.to_ascii_uppercase()
+    } else {
+        character
+    };
+
+    PREVIEW_TEXT_SUPPORTED_CHARS
+        .contains(canonical)
+        .then_some(canonical)
+}
+
+fn text_glyph_sprite_id(character: char) -> String {
+    let suffix = match character {
+        ' ' => "space".to_string(),
+        '.' => "period".to_string(),
+        ',' => "comma".to_string(),
+        ':' => "colon".to_string(),
+        ';' => "semicolon".to_string(),
+        '!' => "bang".to_string(),
+        '?' => "question".to_string(),
+        '-' => "dash".to_string(),
+        '_' => "underscore".to_string(),
+        '/' => "slash".to_string(),
+        '#' => "hash".to_string(),
+        '(' => "paren-left".to_string(),
+        ')' => "paren-right".to_string(),
+        '[' => "bracket-left".to_string(),
+        ']' => "bracket-right".to_string(),
+        '+' => "plus".to_string(),
+        other => other.to_string(),
+    };
+
+    format!("glyph.{suffix}")
+}
+
 fn overlay_sprite_instance(
     id: String,
     position: [f32; 2],
@@ -2504,6 +2971,150 @@ fn preview_falloff_strength(falloff: PreviewLightFalloff, normalized_distance: f
             let inverse = 1.0 / (1.0 + normalized_distance * normalized_distance * 8.0);
             remaining * inverse
         }
+    }
+}
+
+fn bitmap_rows_for_character(character: char) -> [u8; 7] {
+    match character {
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
+        ],
+        ' ' => [0, 0, 0, 0, 0, 0, 0],
+        '.' => [0, 0, 0, 0, 0, 0b00100, 0b00100],
+        ',' => [0, 0, 0, 0, 0, 0b00100, 0b01000],
+        ':' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0],
+        ';' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0b01000],
+        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
+        '?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
+        '-' => [0, 0, 0, 0b11111, 0, 0, 0],
+        '_' => [0, 0, 0, 0, 0, 0, 0b11111],
+        '/' => [
+            0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
+        ],
+        '#' => [
+            0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010,
+        ],
+        '(' => [
+            0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
+        ],
+        ')' => [
+            0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
+        ],
+        '[' => [
+            0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110,
+        ],
+        ']' => [
+            0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110,
+        ],
+        '+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
+        _ => [
+            0b11111, 0b10001, 0b00110, 0b00100, 0b00110, 0b10001, 0b11111,
+        ],
     }
 }
 
@@ -3023,6 +3634,121 @@ mod tests {
     }
 
     #[test]
+    fn overlay_text_label_batch_converts_to_glyph_sprite_instances() {
+        let batch = OverlayTextLabelBatch {
+            id: "test.text".to_string(),
+            labels: vec![OverlayTextLabel {
+                id: "label.hero".to_string(),
+                text: "Hero 10".to_string(),
+                anchor: OverlayTextAnchor::Screen {
+                    position: [100.0, 80.0],
+                },
+                color: [0.9, 1.0, 0.65, 1.0],
+                layer: 42,
+                depth: 0.25,
+                scale: OverlayTextScale::Screen {
+                    glyph_height_pixels: 14.0,
+                },
+            }],
+        };
+        let context = OverlayTextLayoutContext {
+            camera: Camera2d {
+                position: [0.0, 0.0],
+                viewport_size: [10.0, 5.0],
+                zoom: 1.0,
+            },
+            surface_size: [1000.0, 500.0],
+        };
+
+        let sprite_batch = batch
+            .to_sprite_batch(context)
+            .expect("text labels should convert");
+
+        sprite_batch
+            .validate()
+            .expect("text sprite batch should validate");
+        assert_eq!(sprite_batch.id, "test.text");
+        assert_eq!(sprite_batch.instances.len(), 6);
+        assert!(sprite_batch
+            .instances
+            .iter()
+            .all(|instance| instance.source.atlas_id == PREVIEW_TEXT_ATLAS_ID));
+        assert_eq!(sprite_batch.instances[0].source.sprite_id, "glyph.H");
+        assert_eq!(sprite_batch.instances[1].source.sprite_id, "glyph.E");
+        assert_eq!(sprite_batch.instances[2].source.sprite_id, "glyph.R");
+        assert_eq!(sprite_batch.instances[3].source.sprite_id, "glyph.O");
+        assert!(sprite_batch.instances[1].position[0] > sprite_batch.instances[0].position[0]);
+        assert!((sprite_batch.instances[0].size[1] - 0.14).abs() < 0.0001);
+    }
+
+    #[test]
+    fn overlay_text_rejects_invalid_labels() {
+        let unsupported = OverlayTextLabelBatch {
+            id: "test.text".to_string(),
+            labels: vec![OverlayTextLabel {
+                id: "label.bad".to_string(),
+                text: "HERO~".to_string(),
+                anchor: OverlayTextAnchor::World {
+                    position: [0.0, 0.0],
+                },
+                color: [1.0, 1.0, 1.0, 1.0],
+                layer: 1,
+                depth: 0.0,
+                scale: OverlayTextScale::World { glyph_height: 0.1 },
+            }],
+        };
+
+        assert!(matches!(
+            unsupported.validate(),
+            Err(OverlayTextValidationError::UnsupportedCharacter { id, .. })
+                if id == "label.bad"
+        ));
+
+        let too_long = OverlayTextLabelBatch {
+            id: "test.text".to_string(),
+            labels: vec![OverlayTextLabel {
+                id: "label.long".to_string(),
+                text: "A".repeat(PREVIEW_TEXT_MAX_CHARS + 1),
+                anchor: OverlayTextAnchor::World {
+                    position: [0.0, 0.0],
+                },
+                color: [1.0, 1.0, 1.0, 1.0],
+                layer: 1,
+                depth: 0.0,
+                scale: OverlayTextScale::World { glyph_height: 0.1 },
+            }],
+        };
+
+        assert!(matches!(
+            too_long.validate(),
+            Err(OverlayTextValidationError::TextTooLong { id, actual })
+                if id == "label.long" && actual == PREVIEW_TEXT_MAX_CHARS + 1
+        ));
+    }
+
+    #[test]
+    fn preview_bitmap_font_atlas_and_pixels_are_deterministic() {
+        let atlas = preview_text_texture_atlas();
+        let pixels = preview_text_atlas_pixels();
+
+        atlas.validate().expect("text atlas should validate");
+        assert_eq!(atlas.id, PREVIEW_TEXT_ATLAS_ID);
+        assert!(atlas.sprites.iter().any(|sprite| sprite.id == "glyph.A"));
+        assert!(atlas
+            .sprites
+            .iter()
+            .any(|sprite| sprite.id == "glyph.space"));
+        assert_eq!(
+            pixels.len(),
+            atlas.size.width as usize * atlas.size.height as usize * 4
+        );
+        assert!(pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel == [255, 255, 255, 255]));
+        assert!(pixels.chunks_exact(4).any(|pixel| pixel == [0, 0, 0, 0]));
+    }
+
+    #[test]
     fn move_gizmo_converts_to_overlay_primitives_and_sprite_batch() {
         let gizmo = test_move_gizmo();
         let primitive_batch = gizmo
@@ -3324,9 +4050,12 @@ mod tests {
     fn preview_texture_atlases_include_scene_and_overlay_handles() {
         let atlases = preview_texture_atlases();
 
-        assert_eq!(atlases.len(), 2);
+        assert_eq!(atlases.len(), 3);
         assert!(atlases.iter().any(|atlas| atlas.id == "preview.generated"));
         assert!(atlases.iter().any(|atlas| atlas.id == "preview.overlay"));
+        assert!(atlases
+            .iter()
+            .any(|atlas| atlas.id == PREVIEW_TEXT_ATLAS_ID));
         for atlas in atlases {
             atlas.validate().expect("preview atlas should validate");
         }
