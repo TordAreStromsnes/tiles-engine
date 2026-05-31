@@ -18,8 +18,12 @@ struct ExportCommandArgs {
 struct ExportCommandSummary {
     package_root: String,
     manifest_path: String,
+    credits_path: String,
+    licenses_path: String,
     content_root: String,
     copied_file_count: usize,
+    license_warning_count: usize,
+    license_blocker_count: usize,
     project_id: String,
     entry_scene_id: String,
     entry_map_id: String,
@@ -68,8 +72,20 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<(), ExportCommandError>
     let summary = ExportCommandSummary {
         package_root: package.package_root.display().to_string(),
         manifest_path: package.manifest_path.display().to_string(),
+        credits_path: package.credits_path.display().to_string(),
+        licenses_path: package.licenses_path.display().to_string(),
         content_root: package.content_root.display().to_string(),
         copied_file_count: package.copied_files.len(),
+        license_warning_count: package
+            .license_policy_records
+            .iter()
+            .filter(|record| record.severity == tiles_core::ExportLicensePolicySeverity::Warning)
+            .count(),
+        license_blocker_count: package
+            .license_policy_records
+            .iter()
+            .filter(|record| record.severity == tiles_core::ExportLicensePolicySeverity::Blocker)
+            .count(),
         project_id: package.export_manifest.project.id,
         entry_scene_id: package.export_manifest.entry.scene_id,
         entry_map_id: package.export_manifest.entry.map_id,

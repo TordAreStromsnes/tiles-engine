@@ -53,12 +53,12 @@ show clear wording and allow creators to fix metadata before shipping.
 
 ## Human-Readable Outputs
 
-Issue #160 will generate files, but the V0 expectation is:
+Issue #160 generates these files during development export:
 
 - `CREDITS.md`: creator-facing credits grouped by asset, author, source,
   generator/template, and derived-from chain.
 - `LICENSES.txt`: license ids/names, redistribution/commercial flags, and any
   warnings or blockers from the validation policy.
 
-The machine-readable `export-manifest.json` remains the canonical structured
+The machine-readable `tiles-export-manifest.json` remains the canonical structured
 source for tools and future package validation.

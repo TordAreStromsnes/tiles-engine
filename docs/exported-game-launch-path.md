@@ -34,7 +34,9 @@ configured `exports/` directory:
 
 ```text
 exports/dev/<game-id>/
-  export-manifest.json
+  tiles-export-manifest.json
+  CREDITS.md
+  LICENSES.txt
   bin/
     tiles-game-runner.exe
   content/
@@ -73,7 +75,7 @@ export package.
 ## Launch Flow
 
 1. User runs the exported game executable.
-2. Runner locates `export-manifest.json` beside the executable or through a
+2. Runner locates `tiles-export-manifest.json` beside the executable or through a
    development `--content-root` argument.
 3. Runner validates export schema, engine version compatibility, and content
    hashes where available.
@@ -110,11 +112,16 @@ Issue #92 adds the first development export command:
 cargo run -p tiles-export-package -- --project-root <project.tilesproj>
 ```
 
-The command writes `exports/dev/<game-id>/export-manifest.json`, copies
+The command writes `exports/dev/<game-id>/tiles-export-manifest.json`, copies
 runtime-facing project files into `content/`, and creates empty generated atlas
 and renderer-metadata folders for later asset pipeline outputs. It overwrites
 the files it owns in that development package, but it does not mutate source
 project files.
+
+Issue #160 adds `CREDITS.md` and `LICENSES.txt` beside
+`tiles-export-manifest.json`. Missing license/provenance metadata is recorded as
+warnings in those files, while explicit hard violations block export before the
+package is reported as ready.
 
 Manual verification for #92: a temporary starter project under
 `target/manual-export/` exported successfully with 4 copied runtime files, and

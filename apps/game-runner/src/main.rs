@@ -9,7 +9,8 @@ use serde::Serialize;
 use tiles_core::{ExportManifest, ExportedGameSaveStorageConfig, RuntimeSaveStorageAdapter};
 use tiles_runtime::{native_runtime_boundary, RuntimePreview, RuntimePreviewError};
 
-const EXPORT_MANIFEST_FILE: &str = "export-manifest.json";
+const EXPORT_MANIFEST_FILE: &str = "tiles-export-manifest.json";
+const LEGACY_EXPORT_MANIFEST_FILE: &str = "export-manifest.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RunnerArgs {
@@ -218,15 +219,9 @@ fn resolve_manifest_path(
     let manifest_path = if let Some(manifest_path) = &args.manifest_path {
         manifest_path.clone()
     } else if let Some(content_root) = &args.content_root {
-        content_root
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(EXPORT_MANIFEST_FILE)
+        resolve_default_manifest_path(content_root.parent().unwrap_or_else(|| Path::new(".")))
     } else {
-        executable_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(EXPORT_MANIFEST_FILE)
+        resolve_default_manifest_path(executable_path.parent().unwrap_or_else(|| Path::new(".")))
     };
 
     if !manifest_path.is_file() {
@@ -236,6 +231,15 @@ fn resolve_manifest_path(
     }
 
     Ok(manifest_path)
+}
+
+fn resolve_default_manifest_path(package_root: &Path) -> PathBuf {
+    let manifest_path = package_root.join(EXPORT_MANIFEST_FILE);
+    if manifest_path.is_file() {
+        manifest_path
+    } else {
+        package_root.join(LEGACY_EXPORT_MANIFEST_FILE)
+    }
 }
 
 fn resolve_content_root_path(
@@ -299,14 +303,16 @@ mod tests {
     fn parse_runner_args_accepts_manifest_and_smoke_test() {
         let args = parse_runner_args([
             "--manifest".to_string(),
-            "exports/dev/starter/export-manifest.json".to_string(),
+            "exports/dev/starter/tiles-export-manifest.json".to_string(),
             "--smoke-test".to_string(),
         ])
         .expect("args should parse");
 
         assert_eq!(
             args.manifest_path,
-            Some(PathBuf::from("exports/dev/starter/export-manifest.json"))
+            Some(PathBuf::from(
+                "exports/dev/starter/tiles-export-manifest.json"
+            ))
         );
         assert!(args.smoke_test);
     }
