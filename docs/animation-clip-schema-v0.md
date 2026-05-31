@@ -116,6 +116,29 @@ Phase 1 preview should start with a simple debug renderer or editor panel that:
 The native renderer should consume the same data once the sprite batch and
 texture atlas issues land.
 
+## Direct Manipulation MVP
+
+Issue [#178](https://github.com/TordAreStromsnes/tiles-engine/issues/178)
+adds the first direct canvas manipulation layer to the React editor preview.
+Body-part pose handles and named-box move/resize handles write through the same
+structured frame data used by the inspector fields:
+
+- `bodyPartPoses[].translation` for semantic body-part handles.
+- `namedBoxes[].rect` for hurtboxes, collision boxes, contact areas, weapon
+  hitboxes, and future named overlay boxes.
+
+The handles are editor UI only. They do not add canvas-only state to serialized
+animation clips, and built-in read-only templates expose the handles as locked
+inspection targets. Editable `projectLocalCopy` and `custom` clips can be
+dragged directly or adjusted through nudge controls in the inspector.
+
+Manual smoke for this slice:
+
+- Select the editable Hero Walk clip, drag a body-part handle, and confirm the
+  Body Parts inspector X/Y fields update.
+- Drag and resize a named box, and confirm the Boxes inspector values update.
+- Select a built-in template clip and confirm handles are visible but locked.
+
 ## Known Limits
 
 - V0 does not define interpolation curves.
