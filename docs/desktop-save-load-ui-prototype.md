@@ -15,12 +15,14 @@ production storage system.
   the runtime save snapshot model.
 - The React side only chooses a slot and displays returned metadata.
 
-## Development Storage
+## Playtest Storage
 
-Development saves are written below:
+Playtest saves are written below a project-scoped OS cache path:
 
 ```text
-target/tiles-saves/dev
+Windows: %LOCALAPPDATA%\Tiles Engine\playtest-saves\<project-id>
+macOS:   ~/Library/Caches/Tiles Engine/playtest-saves/<project-id>
+Linux:   $XDG_CACHE_HOME/tiles-engine/playtest-saves/<project-id>
 ```
 
 Each slot is stored as:
@@ -59,9 +61,10 @@ Manual desktop verification target:
 2. Open the `Saves` panel.
 3. Save `slot-1`.
 4. Confirm the slot metadata appears and the storage path points at
-   `target/tiles-saves/dev`.
+   the OS cache `playtest-saves/<project-id>` folder, not the project folder.
 5. Load `slot-1` and confirm a success message appears.
 6. Refresh slots and confirm saved metadata remains visible.
 
-Automated coverage currently checks slot validation, empty metadata, and
-save/load round-trip behavior from the Rust command helpers.
+Automated coverage currently checks project-scoped playtest path selection,
+slot validation, empty metadata, slot listing, and save/load round-trip behavior
+from the Rust command helpers.
