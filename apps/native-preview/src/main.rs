@@ -10,9 +10,9 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use tiles_renderer::{
-    default_preview_scene, preview_editor_overlay_batch, preview_snapshot, preview_sprite_batch,
-    preview_texture_atlases, Camera2d, PreviewScene, PreviewSnapshot, SpriteBatch, TextureAtlas,
-    TextureFilterMode, TextureRect,
+    default_preview_scene, preview_editor_overlay_batch, preview_lighting_overlay_batch,
+    preview_snapshot, preview_sprite_batch, preview_texture_atlases, Camera2d, PreviewLighting,
+    PreviewScene, PreviewSnapshot, SpriteBatch, TextureAtlas, TextureFilterMode, TextureRect,
 };
 use wgpu::util::DeviceExt;
 use winit::{
@@ -40,7 +40,7 @@ const QUAD_VERTICES: &[Vertex] = &[
     },
 ];
 const QUAD_INDICES: &[u16] = &[0, 1, 2, 0, 2, 3];
-const MAX_INSTANCES: u64 = 512;
+const MAX_INSTANCES: u64 = 2048;
 const SHADER: &str = r#"
 struct VertexIn {
     @location(0) position: vec2<f32>,
@@ -187,6 +187,7 @@ impl From<wgpu::RequestDeviceError> for PreviewError {
 
 struct PreviewRenderer<'window> {
     scene: PreviewScene,
+    lighting: PreviewLighting,
     base_camera: Camera2d,
     surface: wgpu::Surface<'window>,
     device: wgpu::Device,
@@ -200,6 +201,7 @@ struct PreviewRenderer<'window> {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     instance_buffer: wgpu::Buffer,
+    lighting_instance_buffer: wgpu::Buffer,
     overlay_instance_buffer: wgpu::Buffer,
     index_count: u32,
 }
@@ -209,6 +211,7 @@ impl<'window> PreviewRenderer<'window> {
         window: &'window Window,
         scene: PreviewScene,
         base_camera: Camera2d,
+        lighting: PreviewLighting,
     ) -> Result<Self, PreviewError> {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
@@ -349,6 +352,12 @@ impl<'window> PreviewRenderer<'window> {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let lighting_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tiles-preview-lighting-instances"),
+            size: MAX_INSTANCES * std::mem::size_of::<InstanceRaw>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let overlay_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tiles-preview-overlay-instances"),
             size: MAX_INSTANCES * std::mem::size_of::<InstanceRaw>() as u64,
@@ -358,6 +367,7 @@ impl<'window> PreviewRenderer<'window> {
 
         Ok(Self {
             scene,
+            lighting,
             base_camera,
             surface,
             device,
@@ -371,6 +381,7 @@ impl<'window> PreviewRenderer<'window> {
             vertex_buffer,
             index_buffer,
             instance_buffer,
+            lighting_instance_buffer,
             overlay_instance_buffer,
             index_count: QUAD_INDICES.len() as u32,
         })
@@ -395,12 +406,19 @@ impl<'window> PreviewRenderer<'window> {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let scene_instances =
             build_instances(&self.scene, &self.camera, elapsed_seconds, &self.atlases);
+        let lighting_instances =
+            build_lighting_instances(&self.lighting, &self.camera, &self.atlases);
         let overlay_instances =
             build_overlay_instances(&self.scene, &self.camera, elapsed_seconds, &self.atlases);
         self.queue.write_buffer(
             &self.instance_buffer,
             0,
             bytemuck::cast_slice(&scene_instances.instances),
+        );
+        self.queue.write_buffer(
+            &self.lighting_instance_buffer,
+            0,
+            bytemuck::cast_slice(&lighting_instances.instances),
         );
         self.queue.write_buffer(
             &self.overlay_instance_buffer,
@@ -439,6 +457,35 @@ impl<'window> PreviewRenderer<'window> {
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
             for group in &scene_instances.groups {
+                pass.set_bind_group(0, self.atlas_bind_group(&group.atlas_id), &[]);
+                pass.draw_indexed(
+                    0..self.index_count,
+                    0,
+                    group.start_instance..group.start_instance + group.instance_count,
+                );
+            }
+        }
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tiles-preview-lighting-overlay-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.render_pipeline);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(1, self.lighting_instance_buffer.slice(..));
+            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            for group in &lighting_instances.groups {
                 pass.set_bind_group(0, self.atlas_bind_group(&group.atlas_id), &[]);
                 pass.draw_indexed(
                     0..self.index_count,
@@ -503,17 +550,19 @@ async fn run(args: PreviewArgs) -> Result<(), PreviewError> {
     };
     let scene = snapshot.scene;
     let camera = snapshot.camera;
+    let lighting = snapshot.lighting.clone();
 
     println!("Tiles Engine native preview");
     println!("renderer: {}", renderer.backend_summary());
     println!("preview: {}", renderer.preview_strategy);
     println!("runtime: {}", runtime.game_loop_owner);
     println!(
-        "snapshot: schema {}, source {}, {} scene instances, {} overlay instances",
+        "snapshot: schema {}, source {}, {} scene instances, {} overlay instances, {} lights",
         snapshot.schema_version,
         snapshot.source,
         snapshot.scene_batch.instances.len(),
-        snapshot.editor_overlay_batch.instances.len()
+        snapshot.editor_overlay_batch.instances.len(),
+        lighting.lights.len()
     );
     println!(
         "scene: {}x{} tile grid with animated sprite",
@@ -523,6 +572,19 @@ async fn run(args: PreviewArgs) -> Result<(), PreviewError> {
         "camera: {:.2}x{:.2} world viewport, zoom {:.2}",
         camera.viewport_size[0], camera.viewport_size[1], camera.zoom
     );
+    println!(
+        "lighting: ambient {:.2}, {} enabled light(s), {} occluder(s), {} probe(s)",
+        lighting.ambient_intensity,
+        lighting.enabled_light_count(),
+        lighting.occluders.len(),
+        lighting.probes.len()
+    );
+    for probe in &lighting.probes {
+        println!(
+            "lighting probe {} at ({:.2}, {:.2}) total {:.2} direct {:.2}",
+            probe.id, probe.position[0], probe.position[1], probe.total_level, probe.direct_level
+        );
+    }
 
     let event_loop = EventLoop::new()?;
     let window = WindowBuilder::new()
@@ -533,7 +595,7 @@ async fn run(args: PreviewArgs) -> Result<(), PreviewError> {
         ))
         .build(&event_loop)?;
     let window: &'static Window = Box::leak(Box::new(window));
-    let mut renderer = PreviewRenderer::new(window, scene, camera).await?;
+    let mut renderer = PreviewRenderer::new(window, scene, camera, lighting).await?;
     let start_time = Instant::now();
     let mut rendered_frames = 0_u32;
 
@@ -604,6 +666,14 @@ fn build_instances(
         camera,
         atlases,
     )
+}
+
+fn build_lighting_instances(
+    lighting: &PreviewLighting,
+    camera: &Camera2d,
+    atlases: &HashMap<String, TextureAtlas>,
+) -> RenderInstanceGroups {
+    build_batch_instances(&preview_lighting_overlay_batch(lighting), camera, atlases)
 }
 
 fn build_overlay_instances(
@@ -916,5 +986,23 @@ mod tests {
             loaded.scene_batch.instances.len(),
             snapshot.scene_batch.instances.len()
         );
+        assert_eq!(loaded.lighting.lights.len(), snapshot.lighting.lights.len());
+    }
+
+    #[test]
+    fn build_lighting_instances_uses_overlay_atlas() {
+        let snapshot = preview_snapshot(&default_preview_scene(), 0.0);
+        let atlases = preview_texture_atlases()
+            .into_iter()
+            .map(|atlas| (atlas.id.clone(), atlas))
+            .collect::<HashMap<_, _>>();
+
+        let groups = build_lighting_instances(&snapshot.lighting, &snapshot.camera, &atlases);
+
+        assert_eq!(groups.instances.len(), 13);
+        assert!(groups
+            .groups
+            .iter()
+            .all(|group| group.atlas_id == "preview.overlay"));
     }
 }

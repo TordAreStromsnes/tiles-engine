@@ -93,10 +93,18 @@ Reusable overlay primitive conversion is described in
 The move-only transform gizmo prototype is described in
 [transform-gizmo-overlay-prototype.md](transform-gizmo-overlay-prototype.md).
 
+`PreviewSnapshot` also carries renderer-facing lighting data. Native preview
+draws a temporary lighting debug pass between scene sprites and editor overlays,
+using `preview_lighting_overlay_batch` to visualize point lights, cone lights,
+occluders, and runtime light probes. The data contract and approximations are
+documented in
+[renderer-lighting-preview-mvp.md](renderer-lighting-preview-mvp.md).
+
 ## Known Limits
 
 - No optimization for repeated atlas groups split by cross-atlas ordering yet.
 - No imported-pixel upload yet.
 - No packed-atlas edge extrusion for linear filtering yet.
 - No clipping, blend modes, or material flags yet.
+- No final GPU light-mask, shadow, or shader lighting pass yet.
 - No full selection UI, pointer input wiring, or polished gizmo editing yet.

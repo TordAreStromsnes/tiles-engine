@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use tiles_renderer::{PreviewSnapshot, SpriteBatch, SpriteInstance};
+use tiles_renderer::{
+    preview_lighting_overlay_batch, PreviewSnapshot, SpriteBatch, SpriteInstance,
+};
 
 use crate::{
     RuntimeSafetyBudgetCheck, RuntimeSafetyBudgetProfile, RuntimeSafetyBudgetUsage,
@@ -162,8 +164,16 @@ pub fn estimate_playtest_snapshot_usage(snapshot: &PreviewSnapshot) -> RuntimeSa
         .columns
         .saturating_mul(snapshot.scene.grid.rows);
     let scene_instances = saturating_usize_to_u32(snapshot.scene_batch.instances.len());
-    let overlay_instances = saturating_usize_to_u32(snapshot.editor_overlay_batch.instances.len());
-    let total_instances = scene_instances.saturating_add(overlay_instances);
+    let editor_overlay_instances =
+        saturating_usize_to_u32(snapshot.editor_overlay_batch.instances.len());
+    let lighting_overlay_instances = saturating_usize_to_u32(
+        preview_lighting_overlay_batch(&snapshot.lighting)
+            .instances
+            .len(),
+    );
+    let total_instances = scene_instances
+        .saturating_add(editor_overlay_instances)
+        .saturating_add(lighting_overlay_instances);
 
     RuntimeSafetyBudgetUsage {
         texture_dimension_px,
@@ -172,7 +182,7 @@ pub fn estimate_playtest_snapshot_usage(snapshot: &PreviewSnapshot) -> RuntimeSa
         entities_per_map: scene_instances,
         active_particles: 0,
         memory_estimate_mb: estimate_memory_mb(atlas_dimension_px, total_instances),
-        light_emitters: 0,
+        light_emitters: saturating_usize_to_u32(snapshot.lighting.enabled_light_count()),
         rule_evaluations_per_tick: 0,
     }
 }

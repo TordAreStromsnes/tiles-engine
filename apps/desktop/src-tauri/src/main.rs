@@ -27,10 +27,14 @@ use tiles_core::{
     TerrainAutoTileRuleCatalog, TileMap, TilesProject, VariableValue, PROJECT_FORMAT_VERSION,
 };
 use tiles_core::{PixelRect, ASSETS_DIR, ASSET_REGISTRY_FILE, MANIFEST_FILE};
-use tiles_renderer::{default_preview_scene, preview_snapshot, PreviewSnapshot};
+use tiles_renderer::{
+    default_preview_scene, preview_snapshot, PreviewLight, PreviewLightFalloff, PreviewLightKind,
+    PreviewLightOccluder, PreviewLightOccluderShape, PreviewLightProbe, PreviewLighting,
+    PreviewSnapshot,
+};
 use tiles_runtime::{
     RuntimeDomainActionEvaluator, RuntimeDomainActionOutput, RuntimeDomainDiagnosticSeverity,
-    RuntimePreview,
+    RuntimeLightOccluderShape, RuntimeLightQueryWorld, RuntimePreview, RuntimeResolvedLight,
 };
 
 const NATIVE_PREVIEW_SIDECAR_NAME: &str = "tiles-native-preview";
@@ -2586,7 +2590,239 @@ fn preview_snapshot_for_launch(scene_document: &SceneDocument) -> PreviewSnapsho
 
     let mut snapshot = preview_snapshot(&preview_scene, 0.0);
     snapshot.source = format!("tiles-engine.desktop.scene:{}", scene_document.id);
+    snapshot.lighting = preview_lighting_for_launch(&preview_scene);
     snapshot
+}
+
+fn preview_lighting_for_launch(preview_scene: &tiles_renderer::PreviewScene) -> PreviewLighting {
+    let world = sample_playtest_light_query_world();
+
+    runtime_light_query_world_to_preview_lighting(&world, preview_scene)
+}
+
+fn sample_playtest_light_query_world() -> RuntimeLightQueryWorld {
+    let mut world = tiles_runtime::sample_lamp_light_query_world();
+    let flashlight = tiles_runtime::sample_flashlight_light_query_world();
+
+    world.lights.extend(flashlight.lights);
+    world.occluders.extend(flashlight.occluders);
+    world
+}
+
+fn runtime_light_query_world_to_preview_lighting(
+    world: &RuntimeLightQueryWorld,
+    preview_scene: &tiles_renderer::PreviewScene,
+) -> PreviewLighting {
+    let transform = PreviewLightingTransform::from_world(world, preview_scene);
+
+    PreviewLighting {
+        ambient_color: [
+            world.ambient.color.red,
+            world.ambient.color.green,
+            world.ambient.color.blue,
+        ],
+        ambient_intensity: world.ambient.intensity(),
+        lights: world
+            .lights
+            .iter()
+            .map(|light| preview_light_from_runtime(light, &transform))
+            .collect(),
+        occluders: world
+            .occluders
+            .iter()
+            .map(|occluder| preview_occluder_from_runtime(occluder, &transform))
+            .collect(),
+        probes: preview_light_probes_from_runtime(world, &transform),
+    }
+}
+
+fn preview_light_from_runtime(
+    light: &RuntimeResolvedLight,
+    transform: &PreviewLightingTransform,
+) -> PreviewLight {
+    PreviewLight {
+        id: light.light_id.clone(),
+        kind: if light.direction_degrees.is_some() && light.cone_angle_degrees.is_some() {
+            PreviewLightKind::Cone
+        } else {
+            PreviewLightKind::Point
+        },
+        position: transform.position(light.position),
+        direction_degrees: light.direction_degrees,
+        cone_angle_degrees: light.cone_angle_degrees,
+        color: [light.color.red, light.color.green, light.color.blue],
+        intensity: light.intensity,
+        radius: transform.length(light.radius),
+        falloff: preview_falloff_from_runtime(light.falloff),
+        enabled: light.enabled,
+    }
+}
+
+fn preview_occluder_from_runtime(
+    occluder: &tiles_runtime::RuntimeLightOccluder,
+    transform: &PreviewLightingTransform,
+) -> PreviewLightOccluder {
+    let shape = match occluder.shape {
+        RuntimeLightOccluderShape::None => PreviewLightOccluderShape::None,
+        RuntimeLightOccluderShape::Rect {
+            center,
+            width,
+            height,
+        } => PreviewLightOccluderShape::Rect {
+            center: transform.position(center),
+            width: transform.length(width),
+            height: transform.length(height),
+        },
+        RuntimeLightOccluderShape::Circle { center, radius } => PreviewLightOccluderShape::Circle {
+            center: transform.position(center),
+            radius: transform.length(radius),
+        },
+    };
+
+    PreviewLightOccluder {
+        id: occluder.id.clone(),
+        shape,
+        opacity: occluder.opacity,
+    }
+}
+
+fn preview_light_probes_from_runtime(
+    world: &RuntimeLightQueryWorld,
+    transform: &PreviewLightingTransform,
+) -> Vec<PreviewLightProbe> {
+    let mut probes = Vec::new();
+
+    for light in &world.lights {
+        let result = world.light_level_at(light.position);
+        probes.push(PreviewLightProbe {
+            id: format!("probe.{}.origin", light.light_id),
+            position: transform.position(result.position),
+            ambient_level: result.ambient_level,
+            direct_level: result.direct_level,
+            total_level: result.total_level,
+        });
+
+        if let (Some(direction_degrees), Some(_cone_angle_degrees)) =
+            (light.direction_degrees, light.cone_angle_degrees)
+        {
+            let direction = direction_degrees.to_radians();
+            let beam_position = tiles_core::ScenePosition {
+                x: light.position.x + direction.cos() * light.radius * 0.45,
+                y: light.position.y + direction.sin() * light.radius * 0.45,
+                z: light.position.z,
+            };
+            let result = world.light_level_at(beam_position);
+            probes.push(PreviewLightProbe {
+                id: format!("probe.{}.beam", light.light_id),
+                position: transform.position(result.position),
+                ambient_level: result.ambient_level,
+                direct_level: result.direct_level,
+                total_level: result.total_level,
+            });
+        }
+    }
+
+    probes
+}
+
+fn preview_falloff_from_runtime(falloff: tiles_core::LightFalloff) -> PreviewLightFalloff {
+    match falloff {
+        tiles_core::LightFalloff::Linear => PreviewLightFalloff::Linear,
+        tiles_core::LightFalloff::Smooth => PreviewLightFalloff::Smooth,
+        tiles_core::LightFalloff::InverseSquared => PreviewLightFalloff::InverseSquared,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PreviewLightingTransform {
+    center: [f32; 2],
+    scale: f32,
+}
+
+impl PreviewLightingTransform {
+    fn from_world(
+        world: &RuntimeLightQueryWorld,
+        preview_scene: &tiles_renderer::PreviewScene,
+    ) -> Self {
+        let bounds = RuntimeLightingBounds::from_world(world);
+        let source_width = (bounds.max_x - bounds.min_x).max(1.0);
+        let source_height = (bounds.max_y - bounds.min_y).max(1.0);
+        let scale_x = preview_scene.grid.world_width * 0.8 / source_width;
+        let scale_y = preview_scene.grid.world_height * 0.8 / source_height;
+
+        Self {
+            center: [
+                (bounds.min_x + bounds.max_x) * 0.5,
+                (bounds.min_y + bounds.max_y) * 0.5,
+            ],
+            scale: scale_x.min(scale_y).max(0.01),
+        }
+    }
+
+    fn position(&self, position: tiles_core::ScenePosition) -> [f32; 3] {
+        [
+            (position.x - self.center[0]) * self.scale,
+            (position.y - self.center[1]) * self.scale,
+            position.z * self.scale,
+        ]
+    }
+
+    fn length(&self, length: f32) -> f32 {
+        (length * self.scale).max(0.01)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RuntimeLightingBounds {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+impl RuntimeLightingBounds {
+    fn from_world(world: &RuntimeLightQueryWorld) -> Self {
+        let mut bounds = Self {
+            min_x: -1.0,
+            max_x: 1.0,
+            min_y: -1.0,
+            max_y: 1.0,
+        };
+
+        for light in &world.lights {
+            bounds.include_position(light.position);
+        }
+
+        for occluder in &world.occluders {
+            match occluder.shape {
+                RuntimeLightOccluderShape::None => {}
+                RuntimeLightOccluderShape::Rect {
+                    center,
+                    width,
+                    height,
+                } => bounds.include_extents(center, width * 0.5, height * 0.5),
+                RuntimeLightOccluderShape::Circle { center, radius } => {
+                    bounds.include_extents(center, radius, radius);
+                }
+            }
+        }
+
+        bounds
+    }
+
+    fn include_position(&mut self, position: tiles_core::ScenePosition) {
+        self.min_x = self.min_x.min(position.x);
+        self.max_x = self.max_x.max(position.x);
+        self.min_y = self.min_y.min(position.y);
+        self.max_y = self.max_y.max(position.y);
+    }
+
+    fn include_extents(&mut self, center: tiles_core::ScenePosition, half_x: f32, half_y: f32) {
+        self.min_x = self.min_x.min(center.x - half_x);
+        self.max_x = self.max_x.max(center.x + half_x);
+        self.min_y = self.min_y.min(center.y - half_y);
+        self.max_y = self.max_y.max(center.y + half_y);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3961,8 +4197,52 @@ mod tests {
             "tiles-engine.desktop.scene:scene.village-preview"
         );
         assert_eq!(snapshot.scene.grid.columns, scene.entities.len() as u32);
+        assert_eq!(snapshot.lighting.lights.len(), 2);
+        assert!(snapshot
+            .lighting
+            .lights
+            .iter()
+            .any(|light| light.id == "light.street-lamp" && light.kind == PreviewLightKind::Point));
+        assert!(snapshot
+            .lighting
+            .lights
+            .iter()
+            .any(|light| light.id == "light.player-flashlight"
+                && light.kind == PreviewLightKind::Cone));
+        assert!(snapshot.lighting.probes.iter().any(|probe| {
+            probe.id == "probe.light.player-flashlight.beam" && probe.total_level > 0.0
+        }));
         assert!(json.contains("sceneBatch"));
         assert!(json.contains("editorOverlayBatch"));
+        assert!(json.contains("lighting"));
+    }
+
+    #[test]
+    fn runtime_lighting_conversion_preserves_metadata_for_preview() {
+        let world = sample_playtest_light_query_world();
+        let lighting =
+            runtime_light_query_world_to_preview_lighting(&world, &default_preview_scene());
+
+        lighting
+            .validate()
+            .expect("converted runtime lighting should validate");
+        let flashlight = lighting
+            .lights
+            .iter()
+            .find(|light| light.id == "light.player-flashlight")
+            .expect("flashlight should convert");
+
+        assert_eq!(flashlight.kind, PreviewLightKind::Cone);
+        assert_eq!(flashlight.direction_degrees, Some(0.0));
+        assert_eq!(flashlight.cone_angle_degrees, Some(35.0));
+        assert_eq!(flashlight.falloff, PreviewLightFalloff::Smooth);
+        assert!(lighting
+            .occluders
+            .iter()
+            .any(|occluder| occluder.id == "occluder.round-column"));
+        assert!(lighting.probes.iter().any(|probe| {
+            probe.id == "probe.light.player-flashlight.beam" && probe.direct_level > 0.0
+        }));
     }
 
     #[test]
