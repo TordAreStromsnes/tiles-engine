@@ -15,11 +15,16 @@ use tiles_core::{
     validate_playtest_snapshot, AssetFileRef, AssetFileRole, AssetKind, AssetLicenseMetadata,
     AssetLicenseStatus, AssetProvenance, AssetRegistry, AssetRegistryEntry, AutoTileBrushStroke,
     AutoTilePaintResult, GeneratedStarterAssetFile, MenuSettingsDocument,
-    PlaytestSnapshotDiagnostic, PlaytestSnapshotValidationReport, ProjectTemplateCreationRequest,
-    ProjectTemplateMetadata, RuntimeSafetyBudgetUsage, RuntimeSavePlatform, RuntimeSaveSnapshot,
-    RuntimeSaveStorageAdapter, SceneDocument, SpriteImageMetadata, SpriteRegistryFrame,
-    SpriteRegistrySource, SpriteRegistrySourceType, TerrainAutoTileRuleCatalog, TileMap,
-    TilesProject, PROJECT_FORMAT_VERSION,
+    PlaytestSnapshotDiagnostic, PlaytestSnapshotValidationReport, ProjectHistoryActionKind,
+    ProjectHistoryAppendRequest, ProjectHistoryArtifactWrite, ProjectHistoryAuthor,
+    ProjectHistoryAuthorKind, ProjectHistoryChangedFile, ProjectHistoryEntry,
+    ProjectHistoryEntryStorage, ProjectHistoryEntryStorageKind, ProjectHistoryFileChangeKind,
+    ProjectHistoryFileContentKind, ProjectHistoryFileStorageStrategy,
+    ProjectHistoryRetentionPolicy, ProjectHistoryStorageAdapter, ProjectHistoryStorageStatus,
+    ProjectTemplateCreationRequest, ProjectTemplateMetadata, RuntimeSafetyBudgetUsage,
+    RuntimeSavePlatform, RuntimeSaveSnapshot, RuntimeSaveStorageAdapter, SceneDocument,
+    SpriteImageMetadata, SpriteRegistryFrame, SpriteRegistrySource, SpriteRegistrySourceType,
+    TerrainAutoTileRuleCatalog, TileMap, TilesProject, PROJECT_FORMAT_VERSION,
 };
 use tiles_core::{PixelRect, ASSETS_DIR, ASSET_REGISTRY_FILE, MANIFEST_FILE};
 use tiles_renderer::{default_preview_scene, preview_snapshot, PreviewSnapshot};
@@ -150,6 +155,7 @@ struct DesktopProjectTemplateCreateResult {
     file_count: usize,
     asset_count: usize,
     created_paths: Vec<String>,
+    history_path: Option<String>,
 }
 
 #[tauri::command]
@@ -172,6 +178,7 @@ fn create_project_from_template(
             file_count: 0,
             asset_count: 0,
             created_paths: Vec::new(),
+            history_path: None,
         },
     }
 }
@@ -194,6 +201,7 @@ struct SpriteAssetImportResult {
     metadata: Option<SpriteImageMetadata>,
     registry_entry: Option<AssetRegistryEntry>,
     copied_path: Option<String>,
+    history_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,6 +229,7 @@ struct BatchSpriteAssetImportResult {
     failed_count: usize,
     warning_count: usize,
     results: Vec<BatchSpriteAssetImportItemResult>,
+    history_path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -258,6 +267,7 @@ fn preview_sprite_asset_import(request: SpriteAssetImportRequest) -> SpriteAsset
                         metadata: Some(metadata),
                         registry_entry: None,
                         copied_path: None,
+                        history_path: None,
                     };
                 }
             };
@@ -283,6 +293,7 @@ fn preview_sprite_asset_import(request: SpriteAssetImportRequest) -> SpriteAsset
                     metadata: Some(metadata),
                     registry_entry: Some(registry_entry),
                     copied_path: None,
+                    history_path: None,
                 },
                 Err(error) => SpriteAssetImportResult {
                     ok: false,
@@ -290,6 +301,7 @@ fn preview_sprite_asset_import(request: SpriteAssetImportRequest) -> SpriteAsset
                     metadata: Some(metadata),
                     registry_entry: None,
                     copied_path: None,
+                    history_path: None,
                 },
             }
         }
@@ -299,6 +311,7 @@ fn preview_sprite_asset_import(request: SpriteAssetImportRequest) -> SpriteAsset
             metadata: None,
             registry_entry: None,
             copied_path: None,
+            history_path: None,
         },
     }
 }
@@ -313,6 +326,7 @@ fn persist_sprite_asset_import(request: SpriteAssetImportRequest) -> SpriteAsset
             metadata: None,
             registry_entry: None,
             copied_path: None,
+            history_path: None,
         },
     }
 }
@@ -330,6 +344,7 @@ fn persist_batch_sprite_asset_import(
             failed_count: request.imports.len(),
             warning_count: 0,
             results: Vec::new(),
+            history_path: None,
         },
     }
 }
@@ -345,6 +360,7 @@ fn persist_batch_sprite_asset_import_to_project(
             failed_count: 0,
             warning_count: 0,
             results: Vec::new(),
+            history_path: None,
         });
     }
 
@@ -355,6 +371,14 @@ fn persist_batch_sprite_asset_import_to_project(
             project_root.display()
         )
     })?;
+    let before_registry_bytes =
+        fs::read(project_root.join(ASSET_REGISTRY_FILE)).map_err(|error| {
+            format!(
+                "Cannot record sprite batch history because `{}` could not be read before import: {error}",
+                ASSET_REGISTRY_FILE
+            )
+        })?;
+    let project_id = project.manifest.project.id.clone();
     let mut reserved_asset_ids: HashSet<String> = project
         .asset_registry
         .assets
@@ -368,7 +392,15 @@ fn persist_batch_sprite_asset_import_to_project(
             sprite_batch_item_import_request(&request.project_root, item, &mut reserved_asset_ids);
         let asset_id = import_request.asset_id.clone();
         let source_path = import_request.source_path.clone();
-        let result = persist_sprite_asset_import(import_request);
+        let result = persist_sprite_asset_import_to_project_with_history(&import_request, false)
+            .unwrap_or_else(|message| SpriteAssetImportResult {
+                ok: false,
+                message,
+                metadata: None,
+                registry_entry: None,
+                copied_path: None,
+                history_path: None,
+            });
         let warnings = sprite_import_result_warnings(&result);
 
         if let Some(entry) = &result.registry_entry {
@@ -395,12 +427,28 @@ fn persist_batch_sprite_asset_import_to_project(
         .map(|result| result.warnings.len())
         .sum::<usize>();
     let ok = failed_count == 0;
-    let message = if ok {
+    let mut message = if ok {
         format!("Imported {imported_count} sprite assets into the project registry.")
     } else {
         format!(
             "Imported {imported_count} sprite assets; {failed_count} sprite assets need attention."
         )
+    };
+    let history_path = if imported_count > 0 {
+        match record_batch_sprite_import_history(
+            &project_root,
+            &project_id,
+            &before_registry_bytes,
+            &results,
+        ) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                message.push_str(&format!(" History warning: {error}"));
+                None
+            }
+        }
+    } else {
+        None
     };
 
     Ok(BatchSpriteAssetImportResult {
@@ -410,11 +458,19 @@ fn persist_batch_sprite_asset_import_to_project(
         failed_count,
         warning_count,
         results,
+        history_path,
     })
 }
 
 fn persist_sprite_asset_import_to_project(
     request: &SpriteAssetImportRequest,
+) -> Result<SpriteAssetImportResult, String> {
+    persist_sprite_asset_import_to_project_with_history(request, true)
+}
+
+fn persist_sprite_asset_import_to_project_with_history(
+    request: &SpriteAssetImportRequest,
+    record_history: bool,
 ) -> Result<SpriteAssetImportResult, String> {
     let project_root = sprite_import_project_root(request);
     let mut project = load_project(&project_root).map_err(|error| {
@@ -423,6 +479,13 @@ fn persist_sprite_asset_import_to_project(
             project_root.display()
         )
     })?;
+    let before_registry_bytes =
+        fs::read(project_root.join(ASSET_REGISTRY_FILE)).map_err(|error| {
+            format!(
+                "Cannot record sprite import history because `{}` could not be read before import: {error}",
+                ASSET_REGISTRY_FILE
+            )
+        })?;
 
     if project
         .asset_registry
@@ -497,6 +560,19 @@ fn persist_sprite_asset_import_to_project(
         .validate()
         .map_err(|error| error.to_string())?;
     save_project(&project, &project_root).map_err(|error| error.to_string())?;
+    let history_path = if record_history {
+        Some(record_sprite_import_history(
+            &project_root,
+            &project.manifest.project.id,
+            &before_registry_bytes,
+            &target_path,
+            &source_bytes,
+            &registry_entry,
+            !same_file,
+        )?)
+    } else {
+        None
+    };
 
     Ok(SpriteAssetImportResult {
         ok: true,
@@ -507,6 +583,7 @@ fn persist_sprite_asset_import_to_project(
         metadata: Some(metadata),
         registry_entry: Some(registry_entry),
         copied_path: Some(target_path),
+        history_path,
     })
 }
 
@@ -525,21 +602,30 @@ fn create_project_from_template_on_disk(
 
     create_project_template_folders(&project_root, &generated.project)?;
     let created_paths = write_project_template_files(&project_root, &generated.files)?;
+    let mut message = format!(
+        "Created `{}` from `{}` with {} editable project files.",
+        generated.project.manifest.project.name,
+        generated.template.name,
+        created_paths.len()
+    );
+    let history_path = match record_project_template_history(&project_root, &generated) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            message.push_str(&format!(" History warning: {error}"));
+            None
+        }
+    };
 
     Ok(DesktopProjectTemplateCreateResult {
         ok: true,
-        message: format!(
-            "Created `{}` from `{}` with {} editable project files.",
-            generated.project.manifest.project.name,
-            generated.template.name,
-            created_paths.len()
-        ),
+        message,
         project_root: project_root.display().to_string(),
         project_id: generated.project.manifest.project.id,
         template_id: generated.template.id,
         file_count: created_paths.len(),
         asset_count: generated.project.asset_registry.assets.len(),
         created_paths,
+        history_path,
     })
 }
 
@@ -668,6 +754,443 @@ fn validate_project_relative_path(path: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn record_project_template_history(
+    project_root: &Path,
+    generated: &tiles_core::GeneratedProjectTemplate,
+) -> Result<String, String> {
+    let project_id = &generated.project.manifest.project.id;
+    let timestamp = history_timestamp();
+    let entry_id = history_entry_id("project-created", project_id, &generated.template.id);
+    let snapshot_path = format!("snapshots/{entry_id}");
+    let mut artifacts = Vec::new();
+    let mut changed_files = Vec::with_capacity(generated.files.len());
+    let project_content_hash = project_content_hash_for_file_hashes(
+        generated
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.content_hash.as_str())),
+    );
+
+    for file in &generated.files {
+        let after_storage_path = format!("{snapshot_path}/{}", file.path.replace('\\', "/"));
+        artifacts.push(ProjectHistoryArtifactWrite {
+            path: after_storage_path.clone(),
+            bytes: file.bytes.clone(),
+        });
+        changed_files.push(ProjectHistoryChangedFile {
+            path: file.path.clone(),
+            change_kind: ProjectHistoryFileChangeKind::Added,
+            content_kind: history_content_kind_for_path(&file.path),
+            storage_strategy: ProjectHistoryFileStorageStrategy::SnapshotCopy,
+            previous_path: None,
+            before_hash: None,
+            after_hash: Some(file.content_hash.clone()),
+            before_storage_path: None,
+            after_storage_path: Some(after_storage_path),
+            diff_path: None,
+        });
+    }
+
+    let entry = ProjectHistoryEntry {
+        id: entry_id,
+        created_at_utc: timestamp,
+        summary: format!("Created project from template {}", generated.template.name),
+        author: history_author(
+            ProjectHistoryAuthorKind::User,
+            "local-user",
+            "Local Creator",
+        ),
+        action_kind: ProjectHistoryActionKind::ProjectCreated,
+        project_content_hash_before: "fnv1a64:empty-project".to_string(),
+        project_content_hash_after: project_content_hash.clone(),
+        storage: ProjectHistoryEntryStorage {
+            kind: ProjectHistoryEntryStorageKind::FullSnapshot,
+            status: ProjectHistoryStorageStatus::Retained,
+            snapshot_path: Some(snapshot_path),
+            delta_path: None,
+        },
+        changed_files,
+        tags: vec!["boundary".to_string(), "snapshot".to_string()],
+    };
+
+    append_desktop_project_history(
+        project_root,
+        project_id,
+        project_content_hash,
+        entry,
+        artifacts,
+    )
+}
+
+fn record_sprite_import_history(
+    project_root: &Path,
+    project_id: &str,
+    before_registry_bytes: &[u8],
+    target_path: &str,
+    source_bytes: &[u8],
+    registry_entry: &AssetRegistryEntry,
+    copied_asset_file: bool,
+) -> Result<String, String> {
+    let after_registry_bytes = fs::read(project_root.join(ASSET_REGISTRY_FILE)).map_err(|error| {
+        format!(
+            "Cannot record sprite import history because `{}` could not be read after import: {error}",
+            ASSET_REGISTRY_FILE
+        )
+    })?;
+    let before_registry_hash = content_hash_for_bytes(before_registry_bytes);
+    let after_registry_hash = content_hash_for_bytes(&after_registry_bytes);
+    let source_hash = content_hash_for_bytes(source_bytes);
+    let project_content_hash_before = project_content_hash_for_file_hashes([(
+        ASSET_REGISTRY_FILE,
+        before_registry_hash.as_str(),
+    )]);
+    let project_content_hash_after = project_content_hash_for_file_hashes([
+        (ASSET_REGISTRY_FILE, after_registry_hash.as_str()),
+        (target_path, source_hash.as_str()),
+    ]);
+    let timestamp = history_timestamp();
+    let entry_id = history_entry_id("sprite-import", project_id, &registry_entry.id);
+    let delta_path = format!("deltas/{entry_id}.json");
+    let mut artifacts = Vec::new();
+    let mut changed_files = vec![ProjectHistoryChangedFile {
+        path: ASSET_REGISTRY_FILE.to_string(),
+        change_kind: ProjectHistoryFileChangeKind::Modified,
+        content_kind: ProjectHistoryFileContentKind::Json,
+        storage_strategy: ProjectHistoryFileStorageStrategy::StructuredDelta,
+        previous_path: None,
+        before_hash: Some(before_registry_hash),
+        after_hash: Some(after_registry_hash),
+        before_storage_path: None,
+        after_storage_path: None,
+        diff_path: Some(delta_path.clone()),
+    }];
+
+    if copied_asset_file {
+        let blob_path = format!("blobs/{entry_id}/{}", target_path.replace('\\', "/"));
+        artifacts.push(ProjectHistoryArtifactWrite {
+            path: blob_path.clone(),
+            bytes: source_bytes.to_vec(),
+        });
+        changed_files.push(ProjectHistoryChangedFile {
+            path: target_path.to_string(),
+            change_kind: ProjectHistoryFileChangeKind::Added,
+            content_kind: ProjectHistoryFileContentKind::Png,
+            storage_strategy: ProjectHistoryFileStorageStrategy::SnapshotCopy,
+            previous_path: None,
+            before_hash: None,
+            after_hash: Some(source_hash),
+            before_storage_path: None,
+            after_storage_path: Some(blob_path),
+            diff_path: None,
+        });
+    }
+
+    artifacts.push(ProjectHistoryArtifactWrite {
+        path: delta_path.clone(),
+        bytes: history_delta_bytes("spriteImport", &changed_files)?,
+    });
+
+    let entry = ProjectHistoryEntry {
+        id: entry_id,
+        created_at_utc: timestamp,
+        summary: format!("Imported sprite asset {}", registry_entry.id),
+        author: history_author(
+            ProjectHistoryAuthorKind::User,
+            "local-user",
+            "Local Creator",
+        ),
+        action_kind: ProjectHistoryActionKind::Import,
+        project_content_hash_before,
+        project_content_hash_after: project_content_hash_after.clone(),
+        storage: ProjectHistoryEntryStorage {
+            kind: ProjectHistoryEntryStorageKind::Delta,
+            status: ProjectHistoryStorageStatus::Retained,
+            snapshot_path: None,
+            delta_path: Some(delta_path),
+        },
+        changed_files,
+        tags: vec!["sprite-import".to_string(), "png-copy".to_string()],
+    };
+
+    append_desktop_project_history(
+        project_root,
+        project_id,
+        project_content_hash_after,
+        entry,
+        artifacts,
+    )
+}
+
+fn record_batch_sprite_import_history(
+    project_root: &Path,
+    project_id: &str,
+    before_registry_bytes: &[u8],
+    results: &[BatchSpriteAssetImportItemResult],
+) -> Result<String, String> {
+    let after_registry_bytes = fs::read(project_root.join(ASSET_REGISTRY_FILE)).map_err(|error| {
+        format!(
+            "Cannot record sprite batch history because `{}` could not be read after import: {error}",
+            ASSET_REGISTRY_FILE
+        )
+    })?;
+    let imported = results
+        .iter()
+        .filter(|result| result.ok)
+        .collect::<Vec<_>>();
+    let before_registry_hash = content_hash_for_bytes(before_registry_bytes);
+    let after_registry_hash = content_hash_for_bytes(&after_registry_bytes);
+    let timestamp = history_timestamp();
+    let entry_id = history_entry_id(
+        "sprite-batch-import",
+        project_id,
+        &imported.len().to_string(),
+    );
+    let delta_path = format!("deltas/{entry_id}.json");
+    let mut file_hashes = vec![(ASSET_REGISTRY_FILE.to_string(), after_registry_hash.clone())];
+    let mut artifacts = Vec::new();
+    let mut changed_files = vec![ProjectHistoryChangedFile {
+        path: ASSET_REGISTRY_FILE.to_string(),
+        change_kind: ProjectHistoryFileChangeKind::Modified,
+        content_kind: ProjectHistoryFileContentKind::Json,
+        storage_strategy: ProjectHistoryFileStorageStrategy::StructuredDelta,
+        previous_path: None,
+        before_hash: Some(before_registry_hash.clone()),
+        after_hash: Some(after_registry_hash),
+        before_storage_path: None,
+        after_storage_path: None,
+        diff_path: Some(delta_path.clone()),
+    }];
+
+    for result in &imported {
+        let Some(copied_path) = &result.copied_path else {
+            continue;
+        };
+        let bytes = fs::read(project_root.join(copied_path)).map_err(|error| {
+            format!(
+                "Cannot record sprite batch history because `{copied_path}` could not be read: {error}"
+            )
+        })?;
+        let hash = content_hash_for_bytes(&bytes);
+        let blob_path = format!("blobs/{entry_id}/{}", copied_path.replace('\\', "/"));
+
+        file_hashes.push((copied_path.clone(), hash.clone()));
+        artifacts.push(ProjectHistoryArtifactWrite {
+            path: blob_path.clone(),
+            bytes,
+        });
+        changed_files.push(ProjectHistoryChangedFile {
+            path: copied_path.clone(),
+            change_kind: ProjectHistoryFileChangeKind::Added,
+            content_kind: ProjectHistoryFileContentKind::Png,
+            storage_strategy: ProjectHistoryFileStorageStrategy::SnapshotCopy,
+            previous_path: None,
+            before_hash: None,
+            after_hash: Some(hash),
+            before_storage_path: None,
+            after_storage_path: Some(blob_path),
+            diff_path: None,
+        });
+    }
+
+    artifacts.push(ProjectHistoryArtifactWrite {
+        path: delta_path.clone(),
+        bytes: history_delta_bytes("spriteBatchImport", &changed_files)?,
+    });
+
+    let project_content_hash_before = project_content_hash_for_file_hashes([(
+        ASSET_REGISTRY_FILE,
+        before_registry_hash.as_str(),
+    )]);
+    let project_content_hash_after = project_content_hash_for_file_hashes(
+        file_hashes
+            .iter()
+            .map(|(path, hash)| (path.as_str(), hash.as_str())),
+    );
+    let entry = ProjectHistoryEntry {
+        id: entry_id,
+        created_at_utc: timestamp,
+        summary: format!("Imported {} sprite assets", imported.len()),
+        author: history_author(
+            ProjectHistoryAuthorKind::User,
+            "local-user",
+            "Local Creator",
+        ),
+        action_kind: ProjectHistoryActionKind::Import,
+        project_content_hash_before,
+        project_content_hash_after: project_content_hash_after.clone(),
+        storage: ProjectHistoryEntryStorage {
+            kind: ProjectHistoryEntryStorageKind::Delta,
+            status: ProjectHistoryStorageStatus::Retained,
+            snapshot_path: None,
+            delta_path: Some(delta_path),
+        },
+        changed_files,
+        tags: vec!["sprite-import".to_string(), "batch".to_string()],
+    };
+
+    append_desktop_project_history(
+        project_root,
+        project_id,
+        project_content_hash_after,
+        entry,
+        artifacts,
+    )
+}
+
+fn append_desktop_project_history(
+    project_root: &Path,
+    project_id: &str,
+    project_content_hash: String,
+    entry: ProjectHistoryEntry,
+    artifacts: Vec<ProjectHistoryArtifactWrite>,
+) -> Result<String, String> {
+    let adapter = desktop_project_history_adapter(project_root, project_id)?;
+    let document = adapter
+        .append_entry(ProjectHistoryAppendRequest {
+            engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            project_id: project_id.to_string(),
+            project_content_hash,
+            retention: desktop_project_history_retention(),
+            entry,
+            artifacts,
+        })
+        .map_err(|error| error.to_string())?;
+
+    document
+        .validate()
+        .map_err(|error| format!("Recorded project history is invalid: {error}"))?;
+
+    Ok(adapter.document_path().display().to_string())
+}
+
+fn desktop_project_history_adapter(
+    project_root: &Path,
+    project_id: &str,
+) -> Result<ProjectHistoryStorageAdapter, String> {
+    #[cfg(test)]
+    {
+        let project_root_hash =
+            content_hash_for_bytes(project_root.display().to_string().as_bytes())
+                .replace("fnv1a64:", "");
+        Ok(ProjectHistoryStorageAdapter::for_root(
+            std::env::temp_dir()
+                .join("tiles-engine-project-history-tests")
+                .join(std::process::id().to_string())
+                .join(safe_history_id_component(project_id))
+                .join(project_root_hash),
+        ))
+    }
+
+    #[cfg(not(test))]
+    {
+        let _ = project_root;
+        ProjectHistoryStorageAdapter::local_app_managed(project_id)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn desktop_project_history_retention() -> ProjectHistoryRetentionPolicy {
+    ProjectHistoryRetentionPolicy {
+        keep_last_actions: 200,
+        keep_hourly_snapshots_for_hours: 48,
+        keep_daily_snapshots_for_days: 30,
+        max_storage_megabytes: 2048,
+    }
+}
+
+fn history_author(
+    kind: ProjectHistoryAuthorKind,
+    id: &str,
+    display_name: &str,
+) -> ProjectHistoryAuthor {
+    ProjectHistoryAuthor {
+        kind,
+        id: Some(id.to_string()),
+        display_name: Some(display_name.to_string()),
+    }
+}
+
+fn history_timestamp() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+
+    format!("unix-nanos:{nanos}")
+}
+
+fn history_entry_id(action: &str, project_id: &str, suffix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+
+    format!(
+        "history.{nanos}.{}.{}.{}",
+        safe_history_id_component(project_id),
+        safe_history_id_component(action),
+        safe_history_id_component(suffix)
+    )
+}
+
+fn safe_history_id_component(value: &str) -> String {
+    let safe = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches(|character| matches!(character, '.' | '-'))
+        .to_string();
+
+    if safe.is_empty() {
+        "entry".to_string()
+    } else {
+        safe
+    }
+}
+
+fn history_content_kind_for_path(path: &str) -> ProjectHistoryFileContentKind {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        ProjectHistoryFileContentKind::Json
+    } else if lower.ends_with(".txt") || lower.ends_with(".md") {
+        ProjectHistoryFileContentKind::Text
+    } else if lower.ends_with(".png") {
+        ProjectHistoryFileContentKind::Png
+    } else {
+        ProjectHistoryFileContentKind::Binary
+    }
+}
+
+fn project_content_hash_for_file_hashes<'a>(
+    hashes: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let mut entries = hashes
+        .into_iter()
+        .map(|(path, hash)| format!("{path}={hash}"))
+        .collect::<Vec<_>>();
+    entries.sort();
+
+    content_hash_for_bytes(entries.join("\n").as_bytes())
+}
+
+fn history_delta_bytes(
+    action: &str,
+    changed_files: &[ProjectHistoryChangedFile],
+) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "schemaVersion": 0,
+        "action": action,
+        "changedFiles": changed_files,
+    }))
+    .map_err(|error| format!("Failed to encode project history delta: {error}"))
 }
 
 fn sprite_import_project_root(request: &SpriteAssetImportRequest) -> PathBuf {
@@ -2186,6 +2709,7 @@ mod tests {
             template_id: tiles_core::TOP_DOWN_ADVENTURE_EMPTY_TEMPLATE_ID.to_string(),
         });
         let loaded = load_project(&project_root).expect("project should load");
+        let history_path = result.history_path.as_ref().map(PathBuf::from);
         let _ = fs::remove_dir_all(&project_root);
 
         assert!(result.ok, "{}", result.message);
@@ -2196,6 +2720,9 @@ mod tests {
             .contains(&ASSET_REGISTRY_FILE.to_string()));
         assert!(loaded.manifest.template.is_some());
         assert_eq!(loaded.manifest.project.game_type_targets.len(), 1);
+        if let Some(history_path) = history_path {
+            cleanup_history_document(&history_path);
+        }
     }
 
     #[test]
@@ -2215,6 +2742,7 @@ mod tests {
             .join(ASSETS_DIR)
             .join("generated")
             .join("placeholder-hero.png");
+        let (history_path, history) = read_history_document(&result.history_path);
 
         assert!(result.ok, "{}", result.message);
         assert!(result.asset_count > 0);
@@ -2232,7 +2760,22 @@ mod tests {
                 .map(|template| template.starter_content),
             Some(true)
         );
+        assert!(history_path.is_file());
+        assert!(!project_root
+            .join(tiles_core::PROJECT_HISTORY_DOCUMENT_FILE_NAME)
+            .exists());
+        assert!(history
+            .entries
+            .iter()
+            .any(|entry| entry.action_kind == ProjectHistoryActionKind::ProjectCreated));
+        assert!(history.entries.iter().any(|entry| {
+            entry
+                .changed_files
+                .iter()
+                .any(|file| file.content_kind == ProjectHistoryFileContentKind::Png)
+        }));
         let _ = fs::remove_dir_all(&project_root);
+        cleanup_history_document(&history_path);
     }
 
     #[test]
@@ -2323,8 +2866,7 @@ mod tests {
             target_path: Some("assets/sprites/hero.png".to_string()),
         });
         let loaded = load_project(&project_root).expect("project should reload");
-        let _ = fs::remove_dir_all(&project_root);
-        let _ = fs::remove_dir_all(&source_root);
+        let (history_path, history) = read_history_document(&result.history_path);
 
         assert!(result.ok, "{}", result.message);
         assert_eq!(
@@ -2348,6 +2890,25 @@ mod tests {
                 .map(|frame| (frame.rect.width, frame.rect.height)),
             Some((2, 3))
         );
+        assert!(history_path.is_file());
+        assert!(!project_root
+            .join(tiles_core::PROJECT_HISTORY_DOCUMENT_FILE_NAME)
+            .exists());
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(
+            history.entries[0].action_kind,
+            ProjectHistoryActionKind::Import
+        );
+        assert!(history.entries[0]
+            .changed_files
+            .iter()
+            .any(|file| file.path == "assets/sprites/hero.png"
+                && file.content_kind == ProjectHistoryFileContentKind::Png));
+        let history_json = fs::read_to_string(&history_path).expect("history should be readable");
+        assert!(!history_json.contains(&source_root.display().to_string()));
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+        cleanup_history_document(&history_path);
     }
 
     #[test]
@@ -2408,8 +2969,7 @@ mod tests {
             ],
         });
         let loaded = load_project(&project_root).expect("project should reload");
-        let _ = fs::remove_dir_all(&project_root);
-        let _ = fs::remove_dir_all(&source_root);
+        let (history_path, history) = read_history_document(&result.history_path);
 
         assert!(!result.ok);
         assert_eq!(result.imported_count, 1);
@@ -2430,6 +2990,21 @@ mod tests {
             .validate()
             .expect("partial batch import should leave registry valid");
         assert_eq!(loaded.asset_registry.assets[0].id, "sprite.hero");
+        assert_eq!(history.entries.len(), 1);
+        assert!(history.entries[0]
+            .summary
+            .contains("Imported 1 sprite assets"));
+        assert!(history.entries[0]
+            .changed_files
+            .iter()
+            .any(|file| file.path == "assets/sprites/hero.png"
+                && file.content_kind == ProjectHistoryFileContentKind::Png));
+        assert!(!project_root
+            .join(tiles_core::PROJECT_HISTORY_DOCUMENT_FILE_NAME)
+            .exists());
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+        cleanup_history_document(&history_path);
     }
 
     #[test]
@@ -2458,8 +3033,7 @@ mod tests {
             }],
         });
         let loaded = load_project(&project_root).expect("project should reload");
-        let _ = fs::remove_dir_all(&project_root);
-        let _ = fs::remove_dir_all(&source_root);
+        let history_path = result.history_path.as_ref().map(PathBuf::from);
 
         assert!(result.ok, "{}", result.message);
         assert_eq!(result.imported_count, 1);
@@ -2474,6 +3048,11 @@ mod tests {
             .assets
             .iter()
             .any(|asset| asset.id == "sprite.hero.2"));
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+        if let Some(history_path) = history_path {
+            cleanup_history_document(&history_path);
+        }
     }
 
     #[test]
@@ -2585,6 +3164,32 @@ mod tests {
         ));
         assert!(error.to_string().contains("sidecar:prepare"));
         assert!(error.to_string().contains("binaries/tiles-native-preview"));
+    }
+
+    fn read_history_document(
+        history_path: &Option<String>,
+    ) -> (PathBuf, tiles_core::ProjectHistoryDocument) {
+        let history_path = PathBuf::from(
+            history_path
+                .as_deref()
+                .expect("history path should be reported"),
+        );
+        let history: tiles_core::ProjectHistoryDocument = serde_json::from_slice(
+            &fs::read(&history_path).expect("history document should be readable"),
+        )
+        .expect("history document should deserialize");
+
+        history
+            .validate()
+            .expect("history document should validate");
+
+        (history_path, history)
+    }
+
+    fn cleanup_history_document(history_path: &Path) {
+        if let Some(parent) = history_path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
     }
 
     fn temp_workspace_root(name: &str) -> PathBuf {

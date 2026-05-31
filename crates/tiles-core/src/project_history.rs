@@ -1,8 +1,17 @@
-use std::{collections::HashSet, error::Error, fmt};
+use std::{
+    collections::HashSet,
+    env,
+    error::Error,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
 pub const PROJECT_HISTORY_SCHEMA_VERSION: u32 = 0;
+pub const PROJECT_HISTORY_DOCUMENT_FILE_NAME: &str = "project-history.json";
+pub const PROJECT_HISTORY_HOURLY_SNAPSHOT_TAG: &str = "hourlySnapshot";
+pub const PROJECT_HISTORY_DAILY_SNAPSHOT_TAG: &str = "dailySnapshot";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -250,6 +259,216 @@ impl fmt::Display for ProjectHistoryValidationError {
 
 impl Error for ProjectHistoryValidationError {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHistoryStorageAdapter {
+    root: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHistoryAppendRequest {
+    pub engine_version: String,
+    pub project_id: String,
+    pub project_content_hash: String,
+    pub retention: ProjectHistoryRetentionPolicy,
+    pub entry: ProjectHistoryEntry,
+    pub artifacts: Vec<ProjectHistoryArtifactWrite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHistoryArtifactWrite {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum ProjectHistoryStorageError {
+    InvalidPathSegment {
+        field: &'static str,
+        value: String,
+    },
+    UserCacheRootUnavailable {
+        platform: crate::RuntimeSavePlatform,
+        reason: String,
+    },
+    ProjectIdMismatch {
+        expected: String,
+        actual: String,
+    },
+    DocumentRead {
+        path: PathBuf,
+        source: io::Error,
+    },
+    DocumentJson {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    DocumentInvalid {
+        path: PathBuf,
+        reason: String,
+    },
+    DocumentWrite {
+        path: PathBuf,
+        reason: String,
+    },
+    DirectoryCreate {
+        path: PathBuf,
+        source: io::Error,
+    },
+    DirectoryRead {
+        path: PathBuf,
+        source: io::Error,
+    },
+    ArtifactWrite {
+        path: PathBuf,
+        source: io::Error,
+    },
+    ArtifactRemove {
+        path: PathBuf,
+        source: io::Error,
+    },
+    InvalidArtifactPath {
+        path: String,
+    },
+}
+
+impl fmt::Display for ProjectHistoryStorageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPathSegment { field, value } => write!(
+                formatter,
+                "{field} `{value}` is not safe to use as a project history path segment"
+            ),
+            Self::UserCacheRootUnavailable { platform, reason } => write!(
+                formatter,
+                "could not resolve user cache root for {platform:?}: {reason}"
+            ),
+            Self::ProjectIdMismatch { expected, actual } => write!(
+                formatter,
+                "project history for `{expected}` cannot accept entry for `{actual}`"
+            ),
+            Self::DocumentRead { path, source } => write!(
+                formatter,
+                "failed to read project history document {}: {source}",
+                path.display()
+            ),
+            Self::DocumentJson { path, source } => write!(
+                formatter,
+                "failed to parse project history document {}: {source}",
+                path.display()
+            ),
+            Self::DocumentInvalid { path, reason } => write!(
+                formatter,
+                "project history document {} is invalid: {reason}",
+                path.display()
+            ),
+            Self::DocumentWrite { path, reason } => write!(
+                formatter,
+                "failed to write project history document {}: {reason}",
+                path.display()
+            ),
+            Self::DirectoryCreate { path, source } => write!(
+                formatter,
+                "failed to create project history directory {}: {source}",
+                path.display()
+            ),
+            Self::DirectoryRead { path, source } => write!(
+                formatter,
+                "failed to read project history directory {}: {source}",
+                path.display()
+            ),
+            Self::ArtifactWrite { path, source } => write!(
+                formatter,
+                "failed to write project history artifact {}: {source}",
+                path.display()
+            ),
+            Self::ArtifactRemove { path, source } => write!(
+                formatter,
+                "failed to remove project history artifact {}: {source}",
+                path.display()
+            ),
+            Self::InvalidArtifactPath { path } => {
+                write!(
+                    formatter,
+                    "project history artifact path `{path}` is invalid"
+                )
+            }
+        }
+    }
+}
+
+impl Error for ProjectHistoryStorageError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::DocumentRead { source, .. }
+            | Self::DirectoryCreate { source, .. }
+            | Self::DirectoryRead { source, .. }
+            | Self::ArtifactWrite { source, .. }
+            | Self::ArtifactRemove { source, .. } => Some(source),
+            Self::DocumentJson { source, .. } => Some(source),
+            Self::InvalidPathSegment { .. }
+            | Self::UserCacheRootUnavailable { .. }
+            | Self::ProjectIdMismatch { .. }
+            | Self::DocumentInvalid { .. }
+            | Self::DocumentWrite { .. }
+            | Self::InvalidArtifactPath { .. } => None,
+        }
+    }
+}
+
+impl ProjectHistoryStorageAdapter {
+    pub fn local_app_managed(project_id: &str) -> Result<Self, ProjectHistoryStorageError> {
+        let platform = crate::RuntimeSavePlatform::current();
+        let user_cache_root = current_user_cache_root(platform)?;
+
+        Self::local_app_managed_for_platform(platform, user_cache_root, project_id)
+    }
+
+    pub fn local_app_managed_for_platform(
+        platform: crate::RuntimeSavePlatform,
+        user_cache_root: impl AsRef<Path>,
+        project_id: &str,
+    ) -> Result<Self, ProjectHistoryStorageError> {
+        validate_path_segment("projectId", project_id)?;
+
+        let user_cache_root = user_cache_root.as_ref();
+        let app_root = match platform {
+            crate::RuntimeSavePlatform::Windows | crate::RuntimeSavePlatform::MacOs => {
+                user_cache_root.join("Tiles Engine")
+            }
+            crate::RuntimeSavePlatform::Linux => user_cache_root.join("tiles-engine"),
+        };
+
+        Ok(Self {
+            root: app_root.join("project-history").join(project_id),
+        })
+    }
+
+    pub fn for_root(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn document_path(&self) -> PathBuf {
+        self.root.join(PROJECT_HISTORY_DOCUMENT_FILE_NAME)
+    }
+
+    pub fn read_document(
+        &self,
+    ) -> Result<Option<ProjectHistoryDocument>, ProjectHistoryStorageError> {
+        read_project_history_document(&self.document_path())
+    }
+
+    pub fn append_entry(
+        &self,
+        request: ProjectHistoryAppendRequest,
+    ) -> Result<ProjectHistoryDocument, ProjectHistoryStorageError> {
+        append_project_history_entry(&self.root, request)
+    }
+}
+
 impl ProjectHistoryDocument {
     pub fn validate(&self) -> Result<(), ProjectHistoryValidationError> {
         if self.schema_version != PROJECT_HISTORY_SCHEMA_VERSION {
@@ -266,6 +485,95 @@ impl ProjectHistoryDocument {
         self.retention.validate()?;
         validate_entries(&self.entries)
     }
+}
+
+pub fn append_project_history_entry(
+    history_root: impl AsRef<Path>,
+    request: ProjectHistoryAppendRequest,
+) -> Result<ProjectHistoryDocument, ProjectHistoryStorageError> {
+    let history_root = history_root.as_ref();
+    fs::create_dir_all(history_root).map_err(|source| {
+        ProjectHistoryStorageError::DirectoryCreate {
+            path: history_root.to_path_buf(),
+            source,
+        }
+    })?;
+
+    for artifact in &request.artifacts {
+        write_history_artifact(history_root, artifact)?;
+    }
+
+    let document_path = history_root.join(PROJECT_HISTORY_DOCUMENT_FILE_NAME);
+    let mut document =
+        read_project_history_document(&document_path)?.unwrap_or_else(|| ProjectHistoryDocument {
+            schema_version: PROJECT_HISTORY_SCHEMA_VERSION,
+            engine_version: request.engine_version.clone(),
+            project_id: request.project_id.clone(),
+            project_content_hash: request.project_content_hash.clone(),
+            storage_profile: ProjectHistoryStorageProfile::LocalAppManaged,
+            created_at_utc: request.entry.created_at_utc.clone(),
+            updated_at_utc: request.entry.created_at_utc.clone(),
+            retention: request.retention.clone(),
+            entries: Vec::new(),
+        });
+
+    if document.project_id != request.project_id {
+        return Err(ProjectHistoryStorageError::ProjectIdMismatch {
+            expected: document.project_id,
+            actual: request.project_id,
+        });
+    }
+
+    document.engine_version = request.engine_version;
+    document.project_content_hash = request.project_content_hash;
+    document.updated_at_utc = request.entry.created_at_utc.clone();
+    document.retention = request.retention;
+    document.entries.push(request.entry);
+
+    apply_project_history_retention(history_root, &mut document)?;
+    write_project_history_document(&document_path, &document)?;
+
+    Ok(document)
+}
+
+pub fn read_project_history_document(
+    document_path: impl AsRef<Path>,
+) -> Result<Option<ProjectHistoryDocument>, ProjectHistoryStorageError> {
+    let document_path = document_path.as_ref();
+    if !document_path.is_file() {
+        return Ok(None);
+    }
+
+    let bytes =
+        fs::read(document_path).map_err(|source| ProjectHistoryStorageError::DocumentRead {
+            path: document_path.to_path_buf(),
+            source,
+        })?;
+    let document: ProjectHistoryDocument = serde_json::from_slice(&bytes).map_err(|source| {
+        ProjectHistoryStorageError::DocumentJson {
+            path: document_path.to_path_buf(),
+            source,
+        }
+    })?;
+
+    document
+        .validate()
+        .map_err(|error| ProjectHistoryStorageError::DocumentInvalid {
+            path: document_path.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+
+    Ok(Some(document))
+}
+
+pub fn project_history_content_hash(bytes: &[u8]) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    format!("fnv1a64:{hash:016x}")
 }
 
 impl ProjectHistoryRetentionPolicy {
@@ -668,8 +976,286 @@ fn is_relative_history_path(path: &str) -> bool {
         .any(|segment| segment.is_empty() || segment == "..")
 }
 
+fn write_project_history_document(
+    document_path: &Path,
+    document: &ProjectHistoryDocument,
+) -> Result<(), ProjectHistoryStorageError> {
+    document
+        .validate()
+        .map_err(|error| ProjectHistoryStorageError::DocumentInvalid {
+            path: document_path.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+
+    let parent = document_path
+        .parent()
+        .expect("project history document path should have a parent");
+    fs::create_dir_all(parent).map_err(|source| ProjectHistoryStorageError::DirectoryCreate {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+
+    let json = serde_json::to_vec_pretty(document).map_err(|error| {
+        ProjectHistoryStorageError::DocumentWrite {
+            path: document_path.to_path_buf(),
+            reason: error.to_string(),
+        }
+    })?;
+    fs::write(document_path, json).map_err(|error| ProjectHistoryStorageError::DocumentWrite {
+        path: document_path.to_path_buf(),
+        reason: error.to_string(),
+    })
+}
+
+fn write_history_artifact(
+    history_root: &Path,
+    artifact: &ProjectHistoryArtifactWrite,
+) -> Result<(), ProjectHistoryStorageError> {
+    if !is_relative_history_path(&artifact.path) {
+        return Err(ProjectHistoryStorageError::InvalidArtifactPath {
+            path: artifact.path.clone(),
+        });
+    }
+
+    let path = history_root.join(&artifact.path);
+    let parent = path
+        .parent()
+        .expect("history artifact path should have a parent");
+    fs::create_dir_all(parent).map_err(|source| ProjectHistoryStorageError::DirectoryCreate {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+    fs::write(&path, &artifact.bytes)
+        .map_err(|source| ProjectHistoryStorageError::ArtifactWrite { path, source })
+}
+
+fn apply_project_history_retention(
+    history_root: &Path,
+    document: &mut ProjectHistoryDocument,
+) -> Result<(), ProjectHistoryStorageError> {
+    let keep_last_start = document
+        .entries
+        .len()
+        .saturating_sub(document.retention.keep_last_actions as usize);
+
+    for (index, entry) in document.entries.iter_mut().enumerate() {
+        if should_keep_history_entry(index, keep_last_start, entry) {
+            continue;
+        }
+
+        prune_entry_artifacts(history_root, entry)?;
+    }
+
+    apply_project_history_storage_cap(history_root, document, keep_last_start)?;
+
+    Ok(())
+}
+
+fn apply_project_history_storage_cap(
+    history_root: &Path,
+    document: &mut ProjectHistoryDocument,
+    keep_last_start: usize,
+) -> Result<(), ProjectHistoryStorageError> {
+    let max_bytes = u64::from(document.retention.max_storage_megabytes) * 1024 * 1024;
+    if history_storage_size_bytes(history_root)? <= max_bytes {
+        return Ok(());
+    }
+
+    for (index, entry) in document.entries.iter_mut().enumerate() {
+        if index >= keep_last_start || entry.storage.status == ProjectHistoryStorageStatus::Pruned {
+            continue;
+        }
+
+        prune_entry_artifacts(history_root, entry)?;
+
+        if history_storage_size_bytes(history_root)? <= max_bytes {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+fn should_keep_history_entry(
+    index: usize,
+    keep_last_start: usize,
+    entry: &ProjectHistoryEntry,
+) -> bool {
+    index >= keep_last_start
+        || entry
+            .tags
+            .iter()
+            .any(|tag| tag == PROJECT_HISTORY_HOURLY_SNAPSHOT_TAG)
+        || entry
+            .tags
+            .iter()
+            .any(|tag| tag == PROJECT_HISTORY_DAILY_SNAPSHOT_TAG)
+}
+
+fn prune_entry_artifacts(
+    history_root: &Path,
+    entry: &mut ProjectHistoryEntry,
+) -> Result<(), ProjectHistoryStorageError> {
+    if entry.storage.status == ProjectHistoryStorageStatus::Pruned {
+        return Ok(());
+    }
+
+    let paths = entry_artifact_paths(entry);
+    for path in paths {
+        remove_history_artifact(history_root, &path)?;
+    }
+
+    entry.storage.status = ProjectHistoryStorageStatus::Pruned;
+    Ok(())
+}
+
+fn entry_artifact_paths(entry: &ProjectHistoryEntry) -> Vec<String> {
+    let mut paths = Vec::new();
+
+    if let Some(path) = &entry.storage.snapshot_path {
+        paths.push(path.clone());
+    }
+    if let Some(path) = &entry.storage.delta_path {
+        paths.push(path.clone());
+    }
+    for file in &entry.changed_files {
+        if let Some(path) = &file.before_storage_path {
+            paths.push(path.clone());
+        }
+        if let Some(path) = &file.after_storage_path {
+            paths.push(path.clone());
+        }
+        if let Some(path) = &file.diff_path {
+            paths.push(path.clone());
+        }
+    }
+
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn remove_history_artifact(
+    history_root: &Path,
+    relative_path: &str,
+) -> Result<(), ProjectHistoryStorageError> {
+    if !is_relative_history_path(relative_path) {
+        return Err(ProjectHistoryStorageError::InvalidArtifactPath {
+            path: relative_path.to_string(),
+        });
+    }
+
+    let path = history_root.join(relative_path);
+    if !path.exists() {
+        return Ok(());
+    }
+
+    if path.is_dir() {
+        fs::remove_dir_all(&path)
+    } else {
+        fs::remove_file(&path)
+    }
+    .map_err(|source| ProjectHistoryStorageError::ArtifactRemove { path, source })
+}
+
+fn history_storage_size_bytes(path: &Path) -> Result<u64, ProjectHistoryStorageError> {
+    if !path.exists() {
+        return Ok(0);
+    }
+
+    let metadata =
+        fs::metadata(path).map_err(|source| ProjectHistoryStorageError::DirectoryRead {
+            path: path.to_path_buf(),
+            source,
+        })?;
+
+    if metadata.is_file() {
+        return Ok(metadata.len());
+    }
+
+    let mut total = 0;
+    for entry in fs::read_dir(path).map_err(|source| ProjectHistoryStorageError::DirectoryRead {
+        path: path.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| ProjectHistoryStorageError::DirectoryRead {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        total += history_storage_size_bytes(&entry.path())?;
+    }
+
+    Ok(total)
+}
+
+fn current_user_cache_root(
+    platform: crate::RuntimeSavePlatform,
+) -> Result<PathBuf, ProjectHistoryStorageError> {
+    match platform {
+        crate::RuntimeSavePlatform::Windows => env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("USERPROFILE")
+                    .map(PathBuf::from)
+                    .map(|home| home.join("AppData").join("Local"))
+            })
+            .ok_or_else(|| ProjectHistoryStorageError::UserCacheRootUnavailable {
+                platform,
+                reason: "LOCALAPPDATA and USERPROFILE are not set".to_string(),
+            }),
+        crate::RuntimeSavePlatform::MacOs => env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join("Library").join("Caches"))
+            .ok_or_else(|| ProjectHistoryStorageError::UserCacheRootUnavailable {
+                platform,
+                reason: "HOME is not set".to_string(),
+            }),
+        crate::RuntimeSavePlatform::Linux => env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| home.join(".cache"))
+            })
+            .ok_or_else(|| ProjectHistoryStorageError::UserCacheRootUnavailable {
+                platform,
+                reason: "XDG_CACHE_HOME and HOME are not set".to_string(),
+            }),
+    }
+}
+
+fn validate_path_segment(
+    field: &'static str,
+    value: &str,
+) -> Result<(), ProjectHistoryStorageError> {
+    if value.trim().is_empty()
+        || value.trim() != value
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value
+            .chars()
+            .any(|character| matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        || value.chars().any(char::is_control)
+    {
+        return Err(ProjectHistoryStorageError::InvalidPathSegment {
+            field,
+            value: value.to_string(),
+        });
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::{
+        env, fs,
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
     use serde_json::Value;
 
     use super::*;
@@ -784,5 +1370,181 @@ mod tests {
             Err(ProjectHistoryValidationError::InvalidBinaryDiff { file_path })
                 if file_path == "assets/generated/placeholder-hero.png"
         ));
+    }
+
+    #[test]
+    fn local_app_managed_storage_uses_project_scoped_cache_root() {
+        let adapter = ProjectHistoryStorageAdapter::local_app_managed_for_platform(
+            crate::RuntimeSavePlatform::Windows,
+            Path::new("AppData/Local"),
+            "starter-village",
+        )
+        .expect("history adapter should resolve");
+
+        assert_eq!(
+            adapter.root(),
+            Path::new("AppData/Local")
+                .join("Tiles Engine")
+                .join("project-history")
+                .join("starter-village")
+        );
+    }
+
+    #[test]
+    fn storage_adapter_appends_history_without_project_local_files() {
+        let project_root = temp_history_root("history-project-root");
+        let history_root = temp_history_root("history-storage-root");
+        let adapter = ProjectHistoryStorageAdapter::for_root(&history_root);
+        let sample = sample_project_history_document();
+        let entry = sample.entries[0].clone();
+        let snapshot_path = entry.storage.snapshot_path.clone().expect("snapshot path");
+
+        let document = adapter
+            .append_entry(ProjectHistoryAppendRequest {
+                engine_version: sample.engine_version.clone(),
+                project_id: sample.project_id.clone(),
+                project_content_hash: entry.project_content_hash_after.clone(),
+                retention: sample.retention.clone(),
+                artifacts: vec![ProjectHistoryArtifactWrite {
+                    path: snapshot_path.clone(),
+                    bytes: b"full snapshot".to_vec(),
+                }],
+                entry,
+            })
+            .expect("history entry should append");
+        let json = fs::read_to_string(adapter.document_path()).expect("history should read");
+
+        assert_eq!(document.entries.len(), 1);
+        assert!(history_root.join(snapshot_path).is_file());
+        assert!(!project_root
+            .join(PROJECT_HISTORY_DOCUMENT_FILE_NAME)
+            .exists());
+        assert!(!json.contains(&project_root.display().to_string()));
+
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&history_root);
+    }
+
+    #[test]
+    fn retention_prunes_old_artifacts_but_keeps_metadata() {
+        let history_root = temp_history_root("history-retention");
+        let adapter = ProjectHistoryStorageAdapter::for_root(&history_root);
+        let mut sample = sample_project_history_document();
+        sample.retention.keep_last_actions = 1;
+        let first = sample.entries[0].clone();
+        let second = sample.entries[1].clone();
+        let first_path = first.storage.snapshot_path.clone().expect("snapshot path");
+        let second_path = second.storage.delta_path.clone().expect("delta path");
+
+        adapter
+            .append_entry(ProjectHistoryAppendRequest {
+                engine_version: sample.engine_version.clone(),
+                project_id: sample.project_id.clone(),
+                project_content_hash: first.project_content_hash_after.clone(),
+                retention: sample.retention.clone(),
+                artifacts: vec![ProjectHistoryArtifactWrite {
+                    path: first_path.clone(),
+                    bytes: b"old snapshot".to_vec(),
+                }],
+                entry: first,
+            })
+            .expect("first entry should append");
+
+        let document = adapter
+            .append_entry(ProjectHistoryAppendRequest {
+                engine_version: sample.engine_version.clone(),
+                project_id: sample.project_id.clone(),
+                project_content_hash: second.project_content_hash_after.clone(),
+                retention: sample.retention,
+                artifacts: vec![ProjectHistoryArtifactWrite {
+                    path: second_path.clone(),
+                    bytes: b"new delta".to_vec(),
+                }],
+                entry: second,
+            })
+            .expect("second entry should append");
+
+        assert_eq!(document.entries.len(), 2);
+        assert_eq!(
+            document.entries[0].storage.status,
+            ProjectHistoryStorageStatus::Pruned
+        );
+        assert_eq!(
+            document.entries[1].storage.status,
+            ProjectHistoryStorageStatus::Retained
+        );
+        assert!(!history_root.join(first_path).exists());
+        assert!(history_root.join(second_path).is_file());
+
+        let _ = fs::remove_dir_all(&history_root);
+    }
+
+    #[test]
+    fn retention_storage_cap_can_prune_old_snapshot_exceptions() {
+        let history_root = temp_history_root("history-retention-cap");
+        let adapter = ProjectHistoryStorageAdapter::for_root(&history_root);
+        let mut sample = sample_project_history_document();
+        sample.retention.keep_last_actions = 1;
+        sample.retention.max_storage_megabytes = 1;
+        let mut first = sample.entries[0].clone();
+        first
+            .tags
+            .push(PROJECT_HISTORY_HOURLY_SNAPSHOT_TAG.to_string());
+        let second = sample.entries[1].clone();
+        let first_path = first.storage.snapshot_path.clone().expect("snapshot path");
+        let second_path = second.storage.delta_path.clone().expect("delta path");
+
+        adapter
+            .append_entry(ProjectHistoryAppendRequest {
+                engine_version: sample.engine_version.clone(),
+                project_id: sample.project_id.clone(),
+                project_content_hash: first.project_content_hash_after.clone(),
+                retention: sample.retention.clone(),
+                artifacts: vec![ProjectHistoryArtifactWrite {
+                    path: first_path.clone(),
+                    bytes: vec![1; 2 * 1024 * 1024],
+                }],
+                entry: first,
+            })
+            .expect("first entry should append");
+
+        let document = adapter
+            .append_entry(ProjectHistoryAppendRequest {
+                engine_version: sample.engine_version.clone(),
+                project_id: sample.project_id.clone(),
+                project_content_hash: second.project_content_hash_after.clone(),
+                retention: sample.retention,
+                artifacts: vec![ProjectHistoryArtifactWrite {
+                    path: second_path.clone(),
+                    bytes: b"new delta".to_vec(),
+                }],
+                entry: second,
+            })
+            .expect("second entry should append");
+
+        assert_eq!(
+            document.entries[0].storage.status,
+            ProjectHistoryStorageStatus::Pruned
+        );
+        assert_eq!(
+            document.entries[1].storage.status,
+            ProjectHistoryStorageStatus::Retained
+        );
+        assert!(!history_root.join(first_path).exists());
+        assert!(history_root.join(second_path).is_file());
+
+        let _ = fs::remove_dir_all(&history_root);
+    }
+
+    fn temp_history_root(name: &str) -> PathBuf {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after epoch")
+            .as_nanos();
+
+        env::temp_dir().join(format!(
+            "tiles-engine-{name}-{}-{timestamp}",
+            std::process::id()
+        ))
     }
 }

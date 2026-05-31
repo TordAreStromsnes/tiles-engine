@@ -491,6 +491,7 @@ type SpriteAssetImportResult = {
   metadata: SpriteImageMetadata | null;
   registryEntry: AssetRegistryEntry | null;
   copiedPath: string | null;
+  historyPath?: string | null;
 };
 
 type ProjectTemplateMetadata = {
@@ -525,6 +526,7 @@ type ProjectTemplateCreateResult = {
   fileCount: number;
   assetCount: number;
   createdPaths: string[];
+  historyPath?: string | null;
 };
 
 const fallbackStatus: EngineStatus = {
@@ -965,6 +967,7 @@ const fallbackSpriteImportResult: SpriteAssetImportResult = {
   metadata: null,
   registryEntry: null,
   copiedPath: null,
+  historyPath: null,
 };
 
 const topDownStarterTemplateId = "template.project.top-down-adventure.starter.v0";
@@ -1025,6 +1028,7 @@ const fallbackProjectTemplateResult: ProjectTemplateCreateResult = {
   fileCount: 0,
   assetCount: 0,
   createdPaths: [],
+  historyPath: null,
 };
 
 const fallbackAssetLibraryAssets: AssetRegistryEntry[] = [
@@ -2858,6 +2862,10 @@ function ProjectTemplateInspector({
                 <dt>Assets</dt>
                 <dd>{result.assetCount}</dd>
               </div>
+              <div>
+                <dt>History</dt>
+                <dd>{result.historyPath ?? "-"}</dd>
+              </div>
             </>
           ) : null}
         </dl>
@@ -2951,6 +2959,10 @@ function AssetImportInspector({
           <div>
             <dt>Copied path</dt>
             <dd>{result.copiedPath ?? "-"}</dd>
+          </div>
+          <div>
+            <dt>History</dt>
+            <dd>{result.historyPath ?? "-"}</dd>
           </div>
         </dl>
       ) : null}
@@ -4500,6 +4512,7 @@ function validateSpriteImportInBrowser(
     metadata,
     registryEntry,
     copiedPath: persist ? targetPath : null,
+    historyPath: persist ? "local app-managed history" : null,
   };
 }
 
@@ -4510,6 +4523,7 @@ function spriteImportError(message: string): SpriteAssetImportResult {
     metadata: null,
     registryEntry: null,
     copiedPath: null,
+    historyPath: null,
   };
 }
 
