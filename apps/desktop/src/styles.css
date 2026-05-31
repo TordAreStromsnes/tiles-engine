@@ -786,10 +786,74 @@ h1 {
 .animation-box-overlay {
   position: absolute;
   display: block;
-  pointer-events: none;
+  padding: 0;
+  pointer-events: auto;
   border: 2px solid #f2c14e;
   background: rgba(242, 193, 78, 0.14);
   border-radius: 3px;
+  cursor: move;
+}
+
+.animation-box-overlay-active {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.animation-box-label {
+  position: absolute;
+  max-width: 96px;
+  padding: 2px 4px;
+  overflow: hidden;
+  color: #10202b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  background: #f8fafc;
+  border: 1px solid rgba(24, 36, 46, 0.18);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.animation-box-resize-handle,
+.animation-pose-handle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: #10202b;
+  background: #f8fafc;
+  border: 2px solid #f2c14e;
+  border-radius: 50%;
+  box-shadow: 0 8px 14px rgba(12, 24, 36, 0.28);
+  cursor: grab;
+  font-weight: 900;
+}
+
+.animation-pose-handle {
+  width: 24px;
+  height: 24px;
+  font-size: 9px;
+  transform: translate(-50%, -50%);
+}
+
+.animation-box-resize-handle {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  cursor: nwse-resize;
+}
+
+.animation-pose-handle-active,
+.animation-box-resize-handle-active {
+  color: #ffffff;
+  background: #b94343;
+  border-color: #ffffff;
+}
+
+.animation-handle-readonly {
+  cursor: not-allowed;
+  opacity: 0.62;
 }
 
 .animation-box-hurtbox {
@@ -921,6 +985,59 @@ h1 {
 
 .animation-row .field-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.animation-nudge-panel {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  background: #ffffff;
+  border: 1px solid #d7dee5;
+  border-radius: 8px;
+}
+
+.animation-nudge-panel > span {
+  min-width: 0;
+  overflow: hidden;
+  color: #354656;
+  font-size: 12px;
+  font-weight: 900;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.animation-nudge-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.animation-nudge-grid button {
+  min-height: 32px;
+  padding: 6px 8px;
+  color: #0e2536;
+  background: #ffffff;
+  border: 1px solid #c7d2de;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.animation-nudge-grid button:first-child,
+.animation-nudge-grid button:last-child {
+  grid-column: 2;
+}
+
+.animation-nudge-grid button:hover:not(:disabled) {
+  background: #e8eff5;
+  border-color: #8da1b2;
+}
+
+.animation-nudge-grid button:disabled {
+  color: #7c8894;
+  background: #edf2f6;
+  cursor: not-allowed;
 }
 
 .muted-line {

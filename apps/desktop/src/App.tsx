@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 type EngineStatus = {
@@ -391,6 +392,24 @@ type AnimationNamedBox = {
   targetPartId?: string;
   tags: string[];
 };
+
+type AnimationCanvasDragState =
+  | {
+      handleId: string;
+      kind: "bodyPart";
+      index: number;
+      startClientX: number;
+      startClientY: number;
+      startTranslation: Point2;
+    }
+  | {
+      handleId: string;
+      kind: "namedBoxMove" | "namedBoxResize";
+      index: number;
+      startClientX: number;
+      startClientY: number;
+      startRect: AnimationNamedBox["rect"];
+    };
 
 type Point2 = {
   x: number;
@@ -1234,6 +1253,8 @@ export function App() {
     fallbackAnimationClips[1].viewTracks[0].view,
   );
   const [selectedAnimationFrameIndex, setSelectedAnimationFrameIndex] = useState(0);
+  const [selectedAnimationCanvasHandleId, setSelectedAnimationCanvasHandleId] =
+    useState("bodyPart:0");
   const [spriteImportRequest, setSpriteImportRequest] = useState<SpriteAssetImportRequest>(
     fallbackSpriteImportRequest,
   );
@@ -1578,6 +1599,18 @@ export function App() {
     const frames = selectedAnimationTrack?.frames ?? [];
     return frames[Math.min(selectedAnimationFrameIndex, Math.max(frames.length - 1, 0))];
   }, [selectedAnimationFrameIndex, selectedAnimationTrack]);
+
+  useEffect(() => {
+    if (!selectedAnimationFrame) {
+      setSelectedAnimationCanvasHandleId("");
+      return;
+    }
+
+    const handleIds = animationCanvasHandleIds(selectedAnimationFrame);
+    if (!handleIds.includes(selectedAnimationCanvasHandleId)) {
+      setSelectedAnimationCanvasHandleId(handleIds[0] ?? "");
+    }
+  }, [selectedAnimationCanvasHandleId, selectedAnimationFrame]);
 
   const selectedProjectTemplate = useMemo(
     () =>
@@ -1948,6 +1981,49 @@ export function App() {
     }));
   };
 
+  const nudgeSelectedAnimationCanvasHandle = (deltaX: number, deltaY: number) => {
+    const handle = parseAnimationCanvasHandleId(selectedAnimationCanvasHandleId);
+    if (!handle) return;
+
+    if (handle.kind === "bodyPart") {
+      updateSelectedBodyPartPose(handle.index, (pose) => ({
+        ...pose,
+        translation: {
+          x: roundToQuarter(pose.translation.x + deltaX),
+          y: roundToQuarter(pose.translation.y + deltaY),
+        },
+      }));
+      return;
+    }
+
+    updateSelectedAnimationFrame((frame) => ({
+      ...frame,
+      namedBoxes: frame.namedBoxes.map((namedBox, index) => {
+        if (index !== handle.index) return namedBox;
+
+        if (handle.kind === "namedBoxResize") {
+          return {
+            ...namedBox,
+            rect: {
+              ...namedBox.rect,
+              width: Math.max(1, roundToQuarter(namedBox.rect.width + deltaX)),
+              height: Math.max(1, roundToQuarter(namedBox.rect.height + deltaY)),
+            },
+          };
+        }
+
+        return {
+          ...namedBox,
+          rect: {
+            ...namedBox.rect,
+            x: roundToQuarter(namedBox.rect.x + deltaX),
+            y: roundToQuarter(namedBox.rect.y + deltaY),
+          },
+        };
+      }),
+    }));
+  };
+
   const updateSpriteImportRequest = (changes: Partial<SpriteAssetImportRequest>) => {
     setSpriteImportRequest((currentRequest) => ({ ...currentRequest, ...changes }));
   };
@@ -2226,10 +2302,15 @@ export function App() {
             ) : activePanel === "Animation" && selectedAnimationClip && selectedAnimationTrack ? (
               <AnimationTimelineViewport
                 clip={selectedAnimationClip}
+                readOnly={selectedAnimationClip.source.readOnly}
                 selectedFrame={selectedAnimationFrame}
                 selectedFrameIndex={selectedAnimationFrameIndex}
+                selectedHandleId={selectedAnimationCanvasHandleId}
                 track={selectedAnimationTrack}
                 onSelectFrame={setSelectedAnimationFrameIndex}
+                onSelectHandle={setSelectedAnimationCanvasHandleId}
+                onUpdateBodyPartPose={updateSelectedBodyPartPose}
+                onUpdateNamedBox={updateSelectedNamedBox}
               />
             ) : activePanel === "Scene" ? (
               <SceneComposerViewport
@@ -2329,8 +2410,11 @@ export function App() {
                 clips={animationClips}
                 frame={selectedAnimationFrame}
                 frameIndex={selectedAnimationFrameIndex}
+                selectedCanvasHandleId={selectedAnimationCanvasHandleId}
                 track={selectedAnimationTrack}
+                onNudgeCanvasHandle={nudgeSelectedAnimationCanvasHandle}
                 onSelectClip={selectAnimationClip}
+                onSelectCanvasHandle={setSelectedAnimationCanvasHandleId}
                 onSelectFrame={setSelectedAnimationFrameIndex}
                 onSelectView={selectAnimationView}
                 onUpdateBodyPartPose={updateSelectedBodyPartPose}
@@ -2839,20 +2923,127 @@ function MenuSettingsViewport({
 
 type AnimationTimelineViewportProps = {
   clip: AnimationClip;
+  readOnly: boolean;
   track: AnimationViewTrack;
   selectedFrame?: AnimationFrame;
   selectedFrameIndex: number;
+  selectedHandleId: string;
   onSelectFrame: (frameIndex: number) => void;
+  onSelectHandle: (handleId: string) => void;
+  onUpdateBodyPartPose: (
+    poseIndex: number,
+    updater: (pose: AnimationBodyPartPose) => AnimationBodyPartPose,
+  ) => void;
+  onUpdateNamedBox: (boxIndex: number, changes: Partial<AnimationNamedBox>) => void;
 };
 
 function AnimationTimelineViewport({
   clip,
+  readOnly,
   track,
   selectedFrame,
   selectedFrameIndex,
+  selectedHandleId,
   onSelectFrame,
+  onSelectHandle,
+  onUpdateBodyPartPose,
+  onUpdateNamedBox,
 }: AnimationTimelineViewportProps) {
+  const [dragState, setDragState] = useState<AnimationCanvasDragState | null>(null);
   const totalTicks = track.frames.reduce((sum, frame) => sum + frame.durationTicks, 0);
+  const readOnlyClass = readOnly ? " animation-handle-readonly" : "";
+
+  const beginBodyPartDrag = (
+    index: number,
+    pose: AnimationBodyPartPose,
+    event: PointerEvent<HTMLButtonElement>,
+  ) => {
+    const handleId = animationBodyPartHandleId(index);
+    onSelectHandle(handleId);
+    if (readOnly) return;
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDragState({
+      handleId,
+      kind: "bodyPart",
+      index,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startTranslation: pose.translation,
+    });
+  };
+
+  const beginNamedBoxDrag = (
+    index: number,
+    namedBox: AnimationNamedBox,
+    kind: "namedBoxMove" | "namedBoxResize",
+    event: PointerEvent<HTMLButtonElement>,
+  ) => {
+    const handleId =
+      kind === "namedBoxResize"
+        ? animationNamedBoxResizeHandleId(index)
+        : animationNamedBoxMoveHandleId(index);
+    onSelectHandle(handleId);
+    if (readOnly) return;
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDragState({
+      handleId,
+      kind,
+      index,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startRect: namedBox.rect,
+    });
+  };
+
+  const updateDrag = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!dragState || readOnly) return;
+
+    const deltaPixelsX = event.clientX - dragState.startClientX;
+    const deltaPixelsY = event.clientY - dragState.startClientY;
+
+    if (dragState.kind === "bodyPart") {
+      onUpdateBodyPartPose(dragState.index, (pose) => ({
+        ...pose,
+        translation: {
+          x: roundToQuarter(
+            dragState.startTranslation.x + deltaPixelsX / ANIMATION_BODY_PART_HANDLE_PIXELS,
+          ),
+          y: roundToQuarter(
+            dragState.startTranslation.y + deltaPixelsY / ANIMATION_BODY_PART_HANDLE_PIXELS,
+          ),
+        },
+      }));
+      return;
+    }
+
+    const deltaX = deltaPixelsX / ANIMATION_BOX_PIXELS_PER_UNIT;
+    const deltaY = deltaPixelsY / ANIMATION_BOX_PIXELS_PER_UNIT;
+    const rect =
+      dragState.kind === "namedBoxResize"
+        ? {
+            ...dragState.startRect,
+            width: Math.max(1, roundToQuarter(dragState.startRect.width + deltaX)),
+            height: Math.max(1, roundToQuarter(dragState.startRect.height + deltaY)),
+          }
+        : {
+            ...dragState.startRect,
+            x: roundToQuarter(dragState.startRect.x + deltaX),
+            y: roundToQuarter(dragState.startRect.y + deltaY),
+          };
+
+    onUpdateNamedBox(dragState.index, { rect });
+  };
+
+  const endDrag = (event: PointerEvent<HTMLButtonElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setDragState(null);
+  };
 
   return (
     <div className="animation-canvas" aria-label="Animation timeline preview">
@@ -2868,18 +3059,106 @@ function AnimationTimelineViewport({
           <div className="sprite-head" />
           <div className="sprite-body" />
           <div className="sprite-shadow" />
+          {selectedFrame?.bodyPartPoses.map((pose, index) => {
+            const position = animationBodyPartHandlePosition(pose, index);
+            const handleId = animationBodyPartHandleId(index);
+
+            return (
+              <button
+                aria-disabled={readOnly}
+                aria-label={`${pose.partId} pose handle`}
+                className={
+                  selectedHandleId === handleId
+                    ? `animation-pose-handle animation-pose-handle-active${readOnlyClass}`
+                    : `animation-pose-handle${readOnlyClass}`
+                }
+                key={`${pose.partId}-${index}`}
+                onClick={() => onSelectHandle(handleId)}
+                onPointerCancel={endDrag}
+                onPointerDown={(event) => beginBodyPartDrag(index, pose, event)}
+                onPointerMove={updateDrag}
+                onPointerUp={endDrag}
+                style={{
+                  left: `${position.x}px`,
+                  top: `${position.y}px`,
+                }}
+                title={`${pose.partId}: ${pose.translation.x.toFixed(2)}, ${pose.translation.y.toFixed(2)}`}
+                type="button"
+              >
+                {animationPartInitials(pose.partId)}
+              </button>
+            );
+          })}
+          {selectedFrame?.namedBoxes.map((namedBox, index) => {
+            const moveHandleId = animationNamedBoxMoveHandleId(index);
+            const resizeHandleId = animationNamedBoxResizeHandleId(index);
+            const left = namedBox.rect.x * ANIMATION_BOX_PIXELS_PER_UNIT;
+            const top = namedBox.rect.y * ANIMATION_BOX_PIXELS_PER_UNIT;
+            const width = namedBox.rect.width * ANIMATION_BOX_PIXELS_PER_UNIT;
+            const height = namedBox.rect.height * ANIMATION_BOX_PIXELS_PER_UNIT;
+
+            return (
+              <div className="animation-box-handle-layer" key={namedBox.id}>
+                <button
+                  aria-disabled={readOnly}
+                  aria-label={`${namedBox.id} ${namedBox.boxType} move handle`}
+                  className={
+                    selectedHandleId === moveHandleId
+                      ? `animation-box-overlay animation-box-${namedBox.boxType} animation-box-overlay-active${readOnlyClass}`
+                      : `animation-box-overlay animation-box-${namedBox.boxType}${readOnlyClass}`
+                  }
+                  onClick={() => onSelectHandle(moveHandleId)}
+                  onPointerCancel={endDrag}
+                  onPointerDown={(event) =>
+                    beginNamedBoxDrag(index, namedBox, "namedBoxMove", event)
+                  }
+                  onPointerMove={updateDrag}
+                  onPointerUp={endDrag}
+                  style={{
+                    left: `${left}px`,
+                    top: `${top}px`,
+                    width: `${width}px`,
+                    height: `${height}px`,
+                  }}
+                  title={`${namedBox.id} (${namedBox.boxType})`}
+                  type="button"
+                />
+                <button
+                  aria-disabled={readOnly}
+                  aria-label={`${namedBox.id} resize handle`}
+                  className={
+                    selectedHandleId === resizeHandleId
+                      ? `animation-box-resize-handle animation-box-resize-handle-active${readOnlyClass}`
+                      : `animation-box-resize-handle${readOnlyClass}`
+                  }
+                  onClick={() => onSelectHandle(resizeHandleId)}
+                  onPointerCancel={endDrag}
+                  onPointerDown={(event) =>
+                    beginNamedBoxDrag(index, namedBox, "namedBoxResize", event)
+                  }
+                  onPointerMove={updateDrag}
+                  onPointerUp={endDrag}
+                  style={{
+                    left: `${left + width - 7}px`,
+                    top: `${top + height - 7}px`,
+                  }}
+                  title={`${namedBox.id} resize`}
+                  type="button"
+                />
+              </div>
+            );
+          })}
           {selectedFrame?.namedBoxes.map((namedBox) => (
             <span
-              className={`animation-box-overlay animation-box-${namedBox.boxType}`}
+              className="animation-box-label"
               key={namedBox.id}
               style={{
-                left: `${namedBox.rect.x * 3}px`,
-                top: `${namedBox.rect.y * 3}px`,
-                width: `${namedBox.rect.width * 3}px`,
-                height: `${namedBox.rect.height * 3}px`,
+                left: `${namedBox.rect.x * ANIMATION_BOX_PIXELS_PER_UNIT}px`,
+                top: `${namedBox.rect.y * ANIMATION_BOX_PIXELS_PER_UNIT - 16}px`,
               }}
-              title={`${namedBox.id} (${namedBox.boxType})`}
-            />
+            >
+              {namedBox.boxType}
+            </span>
           ))}
         </div>
         <div className="animation-event-stack">
@@ -2920,7 +3199,10 @@ type AnimationTimelineInspectorProps = {
   track: AnimationViewTrack;
   frame?: AnimationFrame;
   frameIndex: number;
+  selectedCanvasHandleId: string;
+  onNudgeCanvasHandle: (deltaX: number, deltaY: number) => void;
   onSelectClip: (clipId: string) => void;
+  onSelectCanvasHandle: (handleId: string) => void;
   onSelectView: (view: AnimationViewId) => void;
   onSelectFrame: (frameIndex: number) => void;
   onUpdateClip: (updater: (clip: AnimationClip) => AnimationClip) => void;
@@ -2939,7 +3221,10 @@ function AnimationTimelineInspector({
   track,
   frame,
   frameIndex,
+  selectedCanvasHandleId,
+  onNudgeCanvasHandle,
   onSelectClip,
+  onSelectCanvasHandle,
   onSelectView,
   onSelectFrame,
   onUpdateClip,
@@ -2949,6 +3234,10 @@ function AnimationTimelineInspector({
   onUpdateNamedBox,
 }: AnimationTimelineInspectorProps) {
   const readOnly = clip.source.readOnly;
+  const canvasHandleOptions = frame ? animationCanvasHandleOptions(frame) : [];
+  const selectedCanvasHandleLabel =
+    canvasHandleOptions.find((option) => option.id === selectedCanvasHandleId)?.label ??
+    selectedCanvasHandleId;
 
   return (
     <div className="animation-inspector">
@@ -3040,6 +3329,61 @@ function AnimationTimelineInspector({
               }
             />
           </label>
+
+          <section className="animation-section">
+            <h3>Canvas Handles</h3>
+            <label className="field">
+              <span>Selected handle</span>
+              <select
+                value={selectedCanvasHandleId}
+                onChange={(event) => onSelectCanvasHandle(event.target.value)}
+              >
+                {canvasHandleOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="animation-nudge-panel">
+              <span>{selectedCanvasHandleLabel || "No handle selected"}</span>
+              <div className="animation-nudge-grid">
+                <button
+                  disabled={readOnly}
+                  onClick={() => onNudgeCanvasHandle(0, -0.25)}
+                  type="button"
+                >
+                  Up
+                </button>
+                <button
+                  disabled={readOnly}
+                  onClick={() => onNudgeCanvasHandle(-0.25, 0)}
+                  type="button"
+                >
+                  Left
+                </button>
+                <button
+                  disabled={readOnly}
+                  onClick={() => onNudgeCanvasHandle(0.25, 0)}
+                  type="button"
+                >
+                  Right
+                </button>
+                <button
+                  disabled={readOnly}
+                  onClick={() => onNudgeCanvasHandle(0, 0.25)}
+                  type="button"
+                >
+                  Down
+                </button>
+              </div>
+            </div>
+            {readOnly ? (
+              <span className="muted-line">Handles are visible, but built-in templates stay locked.</span>
+            ) : (
+              <span className="muted-line">Drag handles in the preview or nudge the selected handle here.</span>
+            )}
+          </section>
 
           <section className="animation-section">
             <h3>Body Parts</h3>
@@ -4835,6 +5179,108 @@ function batchSpriteImportStatusLabel(state: BatchSpriteImportWorkflowState) {
     case "idle":
       return "Batch import";
   }
+}
+
+const ANIMATION_BOX_PIXELS_PER_UNIT = 3;
+const ANIMATION_BODY_PART_HANDLE_PIXELS = 24;
+
+function animationBodyPartHandleId(index: number) {
+  return `bodyPart:${index}`;
+}
+
+function animationNamedBoxMoveHandleId(index: number) {
+  return `namedBox:${index}:move`;
+}
+
+function animationNamedBoxResizeHandleId(index: number) {
+  return `namedBox:${index}:resize`;
+}
+
+function parseAnimationCanvasHandleId(handleId: string) {
+  const [kind, indexText, mode] = handleId.split(":");
+  const index = Number(indexText);
+  if (!Number.isInteger(index) || index < 0) return null;
+
+  if (kind === "bodyPart") {
+    return { kind: "bodyPart" as const, index };
+  }
+
+  if (kind === "namedBox" && mode === "move") {
+    return { kind: "namedBoxMove" as const, index };
+  }
+
+  if (kind === "namedBox" && mode === "resize") {
+    return { kind: "namedBoxResize" as const, index };
+  }
+
+  return null;
+}
+
+function animationCanvasHandleIds(frame: AnimationFrame) {
+  return [
+    ...frame.bodyPartPoses.map((_, index) => animationBodyPartHandleId(index)),
+    ...frame.namedBoxes.flatMap((_, index) => [
+      animationNamedBoxMoveHandleId(index),
+      animationNamedBoxResizeHandleId(index),
+    ]),
+  ];
+}
+
+function animationCanvasHandleOptions(frame: AnimationFrame) {
+  return [
+    ...frame.bodyPartPoses.map((pose, index) => ({
+      id: animationBodyPartHandleId(index),
+      label: `Pose: ${pose.partId}`,
+    })),
+    ...frame.namedBoxes.flatMap((box, index) => [
+      {
+        id: animationNamedBoxMoveHandleId(index),
+        label: `Move: ${box.id}`,
+      },
+      {
+        id: animationNamedBoxResizeHandleId(index),
+        label: `Resize: ${box.id}`,
+      },
+    ]),
+  ];
+}
+
+function animationBodyPartHandlePosition(pose: AnimationBodyPartPose, index: number) {
+  const base = animationBodyPartBasePoint(pose.partId, index);
+
+  return {
+    x: base.x + pose.translation.x * ANIMATION_BODY_PART_HANDLE_PIXELS,
+    y: base.y + pose.translation.y * ANIMATION_BODY_PART_HANDLE_PIXELS,
+  };
+}
+
+function animationBodyPartBasePoint(partId: string, index: number) {
+  const normalized = partId.toLowerCase();
+  if (normalized.includes("hair")) return { x: 84, y: 42 };
+  if (normalized.includes("head")) return { x: 84, y: 50 };
+  if (normalized.includes("leftfoot") || normalized.includes("left-foot")) return { x: 68, y: 132 };
+  if (normalized.includes("rightfoot") || normalized.includes("right-foot")) return { x: 100, y: 132 };
+  if (normalized.includes("cloth")) return { x: 84, y: 98 };
+  if (normalized.includes("body")) return { x: 84, y: 104 };
+
+  const angle = index * 1.2;
+  return {
+    x: 84 + Math.cos(angle) * 34,
+    y: 88 + Math.sin(angle) * 34,
+  };
+}
+
+function animationPartInitials(partId: string) {
+  const chunks = partId
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .split(/[\s._-]+/)
+    .filter(Boolean);
+
+  return (chunks[0]?.[0] ?? "P").toUpperCase() + (chunks[1]?.[0] ?? "").toUpperCase();
+}
+
+function roundToQuarter(value: number) {
+  return Math.round(value * 4) / 4;
 }
 
 function batchSpriteImportRowsFromText(
