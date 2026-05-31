@@ -8,9 +8,11 @@ production storage system.
 
 ## Scope
 
-- The editor has a `Saves` panel with fixed development slots.
+- The editor has a `Saves` panel with default development slots plus any
+  project playtest saves found in storage.
 - The panel can refresh slots, save a runtime snapshot, load a runtime snapshot,
-  and show success or error status.
+  delete a selected save, reset all playtest saves, and show success or error
+  status.
 - The Rust side owns local storage, JSON serialization, and validation against
   the runtime save snapshot model.
 - The React side only chooses a slot and displays returned metadata.
@@ -32,15 +34,18 @@ Each slot is stored as:
 ```
 
 Slot ids are intentionally restricted to letters, numbers, hyphens, and
-underscores. The current UI exposes `slot-1`, `slot-2`, and `slot-3`.
+underscores. The current UI exposes `slot-1`, `slot-2`, and `slot-3` by
+default, and it also lists discovered project save files.
 
 ## Runtime Data Used
 
 The save command writes a `RuntimeSaveSnapshot`, currently seeded from the
 sample runtime snapshot and stamped with the selected development slot id. The
 load command deserializes the snapshot, validates it, and returns slot metadata
-such as project id, scene id, active map, player entity, elapsed seconds, and
-created timestamp.
+such as profile, slot id, project id, scene id, active map, player entity,
+elapsed seconds, and created timestamp. Invalid or corrupt saves remain visible
+as occupied slots with `invalidReason` so they can be deleted or reset without
+crashing the panel.
 
 This keeps the prototype connected to runtime snapshot data instead of
 editor-only scene state. Later runtime work can replace the seeded sample with
@@ -63,8 +68,12 @@ Manual desktop verification target:
 4. Confirm the slot metadata appears and the storage path points at
    the OS cache `playtest-saves/<project-id>` folder, not the project folder.
 5. Load `slot-1` and confirm a success message appears.
-6. Refresh slots and confirm saved metadata remains visible.
+6. Delete `slot-1` and confirm it returns to an empty slot.
+7. Save two slots, then reset all playtest saves and confirm the listed slots
+   are empty again.
+8. Refresh slots and confirm saved metadata remains visible when saves exist.
 
 Automated coverage currently checks project-scoped playtest path selection,
-slot validation, empty metadata, slot listing, and save/load round-trip behavior
-from the Rust command helpers.
+slot validation, empty metadata, slot listing, invalid save metadata,
+single-slot delete, reset-all behavior, and save/load round-trip behavior from
+the Rust command helpers.

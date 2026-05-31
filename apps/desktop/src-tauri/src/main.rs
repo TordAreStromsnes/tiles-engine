@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fmt, fs, io,
     path::{Path, PathBuf},
     process::Command as ProcessCommand,
@@ -985,6 +985,7 @@ struct SaveSlotMetadata {
 #[serde(rename_all = "camelCase")]
 struct SaveSlotList {
     storage_path: String,
+    storage_profile: String,
     slots: Vec<SaveSlotMetadata>,
 }
 
@@ -994,6 +995,15 @@ struct SaveSlotOperation {
     ok: bool,
     message: String,
     slot: SaveSlotMetadata,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveSlotResetOperation {
+    ok: bool,
+    message: String,
+    deleted_count: usize,
+    slot_list: SaveSlotList,
 }
 
 #[derive(Debug)]
@@ -1053,6 +1063,22 @@ fn load_runtime_snapshot(slot_id: String) -> Result<SaveSlotOperation, String> {
     let workspace_root = workspace_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")));
 
     load_runtime_snapshot_from(&runtime_save_storage_path(&workspace_root), &slot_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn delete_runtime_save_slot(slot_id: String) -> Result<SaveSlotOperation, String> {
+    let workspace_root = workspace_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")));
+
+    delete_runtime_save_slot_from(&runtime_save_storage_path(&workspace_root), &slot_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn reset_runtime_save_slots() -> Result<SaveSlotResetOperation, String> {
+    let workspace_root = workspace_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")));
+
+    reset_runtime_save_slots_from(&runtime_save_storage_path(&workspace_root))
         .map_err(|error| error.to_string())
 }
 
@@ -1521,14 +1547,28 @@ fn default_save_slot_ids() -> [&'static str; 3] {
 }
 
 fn list_runtime_save_slots_from(storage_path: &Path) -> Result<SaveSlotList, SaveSlotError> {
+    let mut slot_ids = BTreeSet::new();
+    for slot_id in default_save_slot_ids() {
+        slot_ids.insert(slot_id.to_string());
+    }
+    for slot_id in tiles_core::list_runtime_save_slot_ids(storage_path).map_err(|error| {
+        SaveSlotError::StorageIo {
+            path: storage_path.to_path_buf(),
+            reason: error.to_string(),
+        }
+    })? {
+        slot_ids.insert(slot_id);
+    }
+
     let mut slots = Vec::new();
 
-    for slot_id in default_save_slot_ids() {
-        slots.push(save_slot_metadata(storage_path, slot_id)?);
+    for slot_id in slot_ids {
+        slots.push(save_slot_metadata(storage_path, &slot_id)?);
     }
 
     Ok(SaveSlotList {
         storage_path: storage_path.display().to_string(),
+        storage_profile: "playtest".to_string(),
         slots,
     })
 }
@@ -1593,6 +1633,69 @@ fn load_runtime_snapshot_from(
             snapshot.id, snapshot.active_map_id
         ),
         slot,
+    })
+}
+
+fn delete_runtime_save_slot_from(
+    storage_path: &Path,
+    slot_id: &str,
+) -> Result<SaveSlotOperation, SaveSlotError> {
+    let path = save_slot_path(storage_path, slot_id)?;
+    let existed = path.is_file();
+
+    if existed {
+        fs::remove_file(&path).map_err(|error| SaveSlotError::StorageIo {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+    }
+
+    let slot = save_slot_metadata(storage_path, slot_id)?;
+    let message = if existed {
+        format!(
+            "Deleted playtest save `{slot_id}` from `{}`.",
+            path.display()
+        )
+    } else {
+        format!("Playtest save `{slot_id}` was already empty.")
+    };
+
+    Ok(SaveSlotOperation {
+        ok: true,
+        message,
+        slot,
+    })
+}
+
+fn reset_runtime_save_slots_from(
+    storage_path: &Path,
+) -> Result<SaveSlotResetOperation, SaveSlotError> {
+    let slot_ids = tiles_core::list_runtime_save_slot_ids(storage_path).map_err(|error| {
+        SaveSlotError::StorageIo {
+            path: storage_path.to_path_buf(),
+            reason: error.to_string(),
+        }
+    })?;
+    let mut deleted_count = 0usize;
+
+    for slot_id in slot_ids {
+        let path = save_slot_path(storage_path, &slot_id)?;
+        if path.is_file() {
+            fs::remove_file(&path).map_err(|error| SaveSlotError::StorageIo {
+                path: path.clone(),
+                reason: error.to_string(),
+            })?;
+            deleted_count += 1;
+        }
+    }
+
+    let slot_list = list_runtime_save_slots_from(storage_path)?;
+
+    Ok(SaveSlotResetOperation {
+        ok: true,
+        message: format!("Reset {deleted_count} playtest save(s) for this project."),
+        deleted_count,
+        slot_list,
     })
 }
 
@@ -1753,6 +1856,8 @@ fn main() {
             list_runtime_save_slots,
             save_runtime_snapshot,
             load_runtime_snapshot,
+            delete_runtime_save_slot,
+            reset_runtime_save_slots,
             launch_native_playtest,
             launch_native_preview
         ])
@@ -1895,6 +2000,74 @@ mod tests {
             Some("entity.player")
         );
         assert_eq!(loaded.slot.active_map_id.as_deref(), Some("map.village"));
+    }
+
+    #[test]
+    fn list_runtime_save_slots_includes_project_saves_and_invalid_metadata() {
+        let storage_path = std::env::temp_dir().join(format!(
+            "tiles-engine-save-list-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&storage_path);
+
+        save_runtime_snapshot_to(&storage_path, "slot-4").expect("extra slot should save");
+        fs::write(
+            storage_path.join("slot-5.runtime-save.json"),
+            b"{ invalid json",
+        )
+        .expect("invalid save should write");
+        let list = list_runtime_save_slots_from(&storage_path).expect("slots should list");
+        let _ = fs::remove_dir_all(&storage_path);
+
+        assert_eq!(list.storage_profile, "playtest");
+        assert!(list.slots.iter().any(|slot| slot.slot_id == "slot-1"));
+        assert!(list
+            .slots
+            .iter()
+            .any(|slot| slot.slot_id == "slot-4" && slot.exists));
+        assert!(list
+            .slots
+            .iter()
+            .any(|slot| slot.slot_id == "slot-5" && slot.invalid_reason.is_some()));
+    }
+
+    #[test]
+    fn delete_runtime_save_slot_removes_selected_file() {
+        let storage_path = std::env::temp_dir().join(format!(
+            "tiles-engine-save-delete-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&storage_path);
+
+        save_runtime_snapshot_to(&storage_path, "slot-2").expect("slot should save");
+        let deleted =
+            delete_runtime_save_slot_from(&storage_path, "slot-2").expect("slot should delete");
+        let _ = fs::remove_dir_all(&storage_path);
+
+        assert!(deleted.ok);
+        assert!(!deleted.slot.exists);
+        assert!(deleted.message.contains("Deleted playtest save"));
+    }
+
+    #[test]
+    fn reset_runtime_save_slots_removes_project_save_files() {
+        let storage_path = std::env::temp_dir().join(format!(
+            "tiles-engine-save-reset-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&storage_path);
+
+        save_runtime_snapshot_to(&storage_path, "slot-1").expect("slot 1 should save");
+        save_runtime_snapshot_to(&storage_path, "slot-9").expect("slot 9 should save");
+        fs::write(storage_path.join("notes.txt"), b"keep").expect("note should write");
+        let reset = reset_runtime_save_slots_from(&storage_path).expect("slots should reset");
+        let note_still_exists = storage_path.join("notes.txt").is_file();
+        let _ = fs::remove_dir_all(&storage_path);
+
+        assert!(reset.ok);
+        assert_eq!(reset.deleted_count, 2);
+        assert!(note_still_exists);
+        assert!(reset.slot_list.slots.iter().all(|slot| !slot.exists));
     }
 
     #[test]

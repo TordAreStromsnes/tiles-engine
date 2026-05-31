@@ -98,6 +98,7 @@ type SaveSlotMetadata = {
 
 type SaveSlotList = {
   storagePath: string;
+  storageProfile: string;
   slots: SaveSlotMetadata[];
 };
 
@@ -105,6 +106,13 @@ type SaveSlotOperation = {
   ok: boolean;
   message: string;
   slot: SaveSlotMetadata;
+};
+
+type SaveSlotResetOperation = {
+  ok: boolean;
+  message: string;
+  deletedCount: number;
+  slotList: SaveSlotList;
 };
 
 type FacingDirection = "north" | "south" | "east" | "west";
@@ -539,7 +547,18 @@ const fallbackStatus: EngineStatus = {
 const panels = ["Project", "Assets", "Animation", "Maps", "Scene", "Menus", "Saves", "Systems"] as const;
 type ShellState = "checking" | "desktop" | "web" | "bridge-error";
 type PreviewLaunchState = "idle" | "launching" | "launched" | "error";
-type SaveWorkflowState = "idle" | "refreshing" | "saving" | "loading" | "saved" | "loaded" | "error";
+type SaveWorkflowState =
+  | "idle"
+  | "refreshing"
+  | "saving"
+  | "loading"
+  | "deleting"
+  | "resetting"
+  | "saved"
+  | "loaded"
+  | "deleted"
+  | "reset"
+  | "error";
 type ProjectTemplateWorkflowState = "idle" | "creating" | "created" | "error";
 
 const emptyRuntimeSafetyBudgetUsage: RuntimeSafetyBudgetUsage = {
@@ -675,6 +694,7 @@ const fallbackSceneValidation: SceneValidation = {
 
 const fallbackSaveSlots: SaveSlotList = {
   storagePath: "",
+  storageProfile: "playtest",
   slots: ["slot-1", "slot-2", "slot-3"].map((slotId) => ({
     slotId,
     path: "",
@@ -1333,6 +1353,63 @@ export function App() {
       });
   };
 
+  const deleteSelectedSlot = () => {
+    if (shellState !== "desktop") {
+      setSaveWorkflowState("error");
+      setSaveWorkflowMessage("Open the Tauri desktop shell before deleting.");
+      return;
+    }
+    if (!selectedSaveSlot?.exists) {
+      setSaveWorkflowState("error");
+      setSaveWorkflowMessage(`${selectedSaveSlotId} is already empty.`);
+      return;
+    }
+    if (!window.confirm(`Delete playtest save ${selectedSaveSlotId}?`)) return;
+
+    setSaveWorkflowState("deleting");
+    setSaveWorkflowMessage(`Deleting playtest save ${selectedSaveSlotId}...`);
+
+    invoke<SaveSlotOperation>("delete_runtime_save_slot", { slotId: selectedSaveSlotId })
+      .then((response) => {
+        updateSaveSlot(response.slot);
+        setSaveWorkflowState(response.ok ? "deleted" : "error");
+        setSaveWorkflowMessage(response.message);
+      })
+      .catch((error) => {
+        setSaveWorkflowState("error");
+        setSaveWorkflowMessage(String(error));
+      });
+  };
+
+  const resetAllSaveSlots = () => {
+    if (shellState !== "desktop") {
+      setSaveWorkflowState("error");
+      setSaveWorkflowMessage("Open the Tauri desktop shell before resetting saves.");
+      return;
+    }
+    if (!saveSlots.slots.some((slot) => slot.exists)) {
+      setSaveWorkflowState("error");
+      setSaveWorkflowMessage("No playtest saves exist for this project.");
+      return;
+    }
+    if (!window.confirm("Reset all playtest saves for this project?")) return;
+
+    setSaveWorkflowState("resetting");
+    setSaveWorkflowMessage("Resetting project playtest saves...");
+
+    invoke<SaveSlotResetOperation>("reset_runtime_save_slots")
+      .then((response) => {
+        setSaveSlots(response.slotList);
+        setSelectedSaveSlotId(response.slotList.slots[0]?.slotId ?? "slot-1");
+        setSaveWorkflowState(response.ok ? "reset" : "error");
+        setSaveWorkflowMessage(response.message);
+      })
+      .catch((error) => {
+        setSaveWorkflowState("error");
+        setSaveWorkflowMessage(String(error));
+      });
+  };
+
   const selectedEntity = useMemo(
     () => scene.entities.find((entity) => entity.id === selectedEntityId) ?? scene.entities[0],
     [scene.entities, selectedEntityId],
@@ -1798,6 +1875,8 @@ export function App() {
                 onLoad={loadSelectedSlot}
                 onRefresh={refreshSaveSlots}
                 onSave={saveSelectedSlot}
+                onDelete={deleteSelectedSlot}
+                onResetAll={resetAllSaveSlots}
                 onSelectSlot={setSelectedSaveSlotId}
               />
             ) : activePanel === "Menus" && selectedMenu && selectedSettingsGroup ? (
@@ -2546,6 +2625,8 @@ type SaveLoadInspectorProps = {
   onRefresh: () => void;
   onSave: () => void;
   onLoad: () => void;
+  onDelete: () => void;
+  onResetAll: () => void;
 };
 
 function SaveLoadInspector({
@@ -2559,9 +2640,18 @@ function SaveLoadInspector({
   onRefresh,
   onSave,
   onLoad,
+  onDelete,
+  onResetAll,
 }: SaveLoadInspectorProps) {
-  const busy = state === "refreshing" || state === "saving" || state === "loading";
+  const busy =
+    state === "refreshing" ||
+    state === "saving" ||
+    state === "loading" ||
+    state === "deleting" ||
+    state === "resetting";
   const canLoad = shellState === "desktop" && Boolean(selectedSlot?.exists) && !selectedSlot?.invalidReason;
+  const canDelete = shellState === "desktop" && Boolean(selectedSlot?.exists);
+  const canReset = shellState === "desktop" && slotList.slots.some((slot) => slot.exists);
 
   return (
     <div className="save-inspector">
@@ -2591,9 +2681,23 @@ function SaveLoadInspector({
         <button disabled={shellState !== "desktop" || busy} onClick={onRefresh} type="button">
           Refresh
         </button>
+        <button className="danger-button" disabled={!canDelete || busy} onClick={onDelete} type="button">
+          {state === "deleting" ? "Deleting..." : "Delete"}
+        </button>
+        <button className="danger-button" disabled={!canReset || busy} onClick={onResetAll} type="button">
+          {state === "resetting" ? "Resetting..." : "Reset All"}
+        </button>
       </div>
 
       <dl className="save-details">
+        <div>
+          <dt>Profile</dt>
+          <dd>{slotList.storageProfile}</dd>
+        </div>
+        <div>
+          <dt>Slot</dt>
+          <dd>{selectedSlot?.slotId ?? selectedSlotId}</dd>
+        </div>
         <div>
           <dt>Storage</dt>
           <dd>{slotList.storagePath || "Desktop storage unavailable"}</dd>
@@ -3814,10 +3918,18 @@ function saveStatusLabel(state: SaveWorkflowState) {
       return "Saving";
     case "loading":
       return "Loading";
+    case "deleting":
+      return "Deleting";
+    case "resetting":
+      return "Resetting";
     case "saved":
       return "Saved";
     case "loaded":
       return "Loaded";
+    case "deleted":
+      return "Deleted";
+    case "reset":
+      return "Reset";
     case "error":
       return "Save workflow error";
     case "idle":
