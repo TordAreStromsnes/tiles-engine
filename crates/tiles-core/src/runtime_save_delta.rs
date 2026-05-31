@@ -1118,6 +1118,26 @@ mod tests {
     }
 
     #[test]
+    fn validation_accepts_visibility_and_opacity_layer_deltas() {
+        let mut save = sample_runtime_save_delta();
+        save.deltas.maps[0].layer_overrides = vec![
+            RuntimeLayerOverrideDelta {
+                layer_id: "roof".to_string(),
+                visible: Some(false),
+                opacity: None,
+            },
+            RuntimeLayerOverrideDelta {
+                layer_id: "fog".to_string(),
+                visible: None,
+                opacity: Some(0.5),
+            },
+        ];
+
+        save.validate()
+            .expect("visibility-only and opacity-only layer deltas should validate");
+    }
+
+    #[test]
     fn runtime_save_delta_schema_is_valid_json_document() {
         let schema: Value = serde_json::from_str(include_str!(
             "../../../schemas/tiles-runtime-save-delta.schema.json"

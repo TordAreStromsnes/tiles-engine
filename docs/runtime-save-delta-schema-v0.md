@@ -41,6 +41,17 @@ Deltas are sparse:
 Missing delta entries mean "use authored content." The format should not embed
 full map, scene, sprite, or editor documents.
 
+## Layer State Persistence
+
+Map `layerOverrides` store persistent runtime layer state as sparse visibility
+and opacity overrides. The Rust runtime writes overrides from persistent layer
+actions and restores them into runtime `layerStates` during load.
+
+Temporary layer effects, such as a short roof fade, and session-only changes,
+such as a local editor preview toggle, are deliberately excluded from save
+deltas. They can affect the active runtime session without becoming player save
+data.
+
 ## Mismatch Detection
 
 `RuntimeSaveDelta::detect_content_mismatches()` compares saved content metadata

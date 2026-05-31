@@ -11,9 +11,11 @@ Both actions target a `mapId` and `layerId`, and both carry a persistence mode.
 
 - `temporary`: applies during immediate gameplay and can be reset to map defaults. This is useful for roof fade, tunnel reveal, or short-lived fog.
 - `session`: applies for the current runtime session and survives temporary resets.
-- `persistent`: applies now and records pending save-delta intent. The actual save-delta file write is a follow-up.
+- `persistent`: applies now and records save-delta intent so the layer override can be written to a runtime save.
 
-The runtime state keeps `layerStates` for active overrides and `pendingPersistentLayerChanges` for future save integration.
+The runtime state keeps `layerStates` for active overrides and `pendingPersistentLayerChanges` for dirty persistent action intent. Runtime save-delta writing only serializes persistent layer changes; temporary roof/fog fades and session-only editor or gameplay toggles stay out of persistent saves.
+
+When a runtime save delta is restored, saved layer overrides are applied back into `layerStates` with `persistent` persistence. This makes loaded roof, tunnel, cave, hidden-area, and opacity decisions available for the next save without mutating the authored map file.
 
 ## Sample Scenario
 

@@ -1,10 +1,16 @@
-use std::{collections::HashMap, error::Error, fmt};
+use std::{
+    collections::{BTreeMap, HashMap},
+    error::Error,
+    fmt,
+};
 
 use serde::{Deserialize, Serialize};
 use tiles_core::{
     sample_house_interior_map, sample_village_map, sample_village_scene, FacingDirection, GridRect,
-    InteractionTriggerShape, NpcBehaviorKind, SceneComponent, SceneDocument, SceneEntity,
-    ScenePosition, SceneValidationError, TileMap, TileMapValidationError,
+    InteractionTriggerShape, NpcBehaviorKind, RuntimeLayerOverrideDelta, RuntimeMapDelta,
+    RuntimeSaveContentManifest, RuntimeSaveDelta, RuntimeSaveDeltaValidationError, SceneComponent,
+    SceneDocument, SceneEntity, ScenePosition, SceneValidationError, TileMap,
+    TileMapValidationError,
 };
 
 pub mod domain_actions;
@@ -226,6 +232,26 @@ pub enum RuntimeLayerActionError {
     InvalidOpacity { opacity: f32 },
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuntimeLayerSaveDeltaError {
+    InvalidSaveDelta {
+        source: RuntimeSaveDeltaValidationError,
+    },
+    MissingMapContentRef {
+        map_id: String,
+    },
+    MissingMap {
+        map_id: String,
+    },
+    MissingLayer {
+        map_id: String,
+        layer_id: String,
+    },
+    InvalidOpacity {
+        opacity: f32,
+    },
+}
+
 impl fmt::Display for RuntimePreviewError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -266,6 +292,53 @@ impl fmt::Display for RuntimeLayerActionError {
 }
 
 impl Error for RuntimeLayerActionError {}
+
+impl fmt::Display for RuntimeLayerSaveDeltaError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSaveDelta { source } => {
+                write!(formatter, "runtime save delta is invalid: {source}")
+            }
+            Self::MissingMapContentRef { map_id } => write!(
+                formatter,
+                "runtime layer save delta references missing map content ref `{map_id}`"
+            ),
+            Self::MissingMap { map_id } => write!(
+                formatter,
+                "runtime layer save delta references missing map `{map_id}`"
+            ),
+            Self::MissingLayer { map_id, layer_id } => write!(
+                formatter,
+                "runtime layer save delta references missing layer `{layer_id}` on map `{map_id}`"
+            ),
+            Self::InvalidOpacity { opacity } => write!(
+                formatter,
+                "runtime layer save delta opacity {opacity} must be finite and between 0.0 and 1.0"
+            ),
+        }
+    }
+}
+
+impl Error for RuntimeLayerSaveDeltaError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidSaveDelta { source } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<RuntimeLayerActionError> for RuntimeLayerSaveDeltaError {
+    fn from(error: RuntimeLayerActionError) -> Self {
+        match error {
+            RuntimeLayerActionError::MissingMap { map_id } => Self::MissingMap { map_id },
+            RuntimeLayerActionError::MissingLayer { map_id, layer_id } => {
+                Self::MissingLayer { map_id, layer_id }
+            }
+            RuntimeLayerActionError::InvalidOpacity { opacity } => Self::InvalidOpacity { opacity },
+        }
+    }
+}
 
 pub struct RuntimePreview {
     scene: SceneDocument,
@@ -451,6 +524,99 @@ impl RuntimePreview {
         }
     }
 
+    pub fn persistent_layer_map_deltas(
+        &self,
+        content: &RuntimeSaveContentManifest,
+    ) -> Result<Vec<RuntimeMapDelta>, RuntimeLayerSaveDeltaError> {
+        content
+            .validate()
+            .map_err(|source| RuntimeLayerSaveDeltaError::InvalidSaveDelta { source })?;
+
+        let content_by_map = content
+            .maps
+            .iter()
+            .map(|content_ref| (content_ref.id.as_str(), content_ref))
+            .collect::<HashMap<_, _>>();
+        let mut maps = BTreeMap::<String, RuntimeMapDelta>::new();
+
+        for change in self.collect_persistent_layer_changes() {
+            self.ensure_layer_exists(&change.map_id, &change.layer_id)?;
+            let content_ref = content_by_map.get(change.map_id.as_str()).ok_or_else(|| {
+                RuntimeLayerSaveDeltaError::MissingMapContentRef {
+                    map_id: change.map_id.clone(),
+                }
+            })?;
+
+            maps.entry(change.map_id.clone())
+                .or_insert_with(|| RuntimeMapDelta {
+                    map_id: change.map_id.clone(),
+                    content_version: content_ref.content_version.clone(),
+                    content_hash: content_ref.content_hash.clone(),
+                    layer_overrides: Vec::new(),
+                    door_states: Vec::new(),
+                })
+                .layer_overrides
+                .push(RuntimeLayerOverrideDelta {
+                    layer_id: change.layer_id,
+                    visible: change.visible,
+                    opacity: change.opacity,
+                });
+        }
+
+        let mut maps = maps.into_values().collect::<Vec<_>>();
+        for map in &mut maps {
+            map.layer_overrides
+                .sort_by(|left, right| left.layer_id.cmp(&right.layer_id));
+        }
+
+        Ok(maps)
+    }
+
+    pub fn write_persistent_layer_changes_to_save_delta(
+        &self,
+        save: &mut RuntimeSaveDelta,
+    ) -> Result<(), RuntimeLayerSaveDeltaError> {
+        let map_deltas = self.persistent_layer_map_deltas(&save.content)?;
+
+        for map_delta in map_deltas {
+            upsert_runtime_map_layer_delta(&mut save.deltas.maps, map_delta);
+        }
+
+        save.deltas
+            .maps
+            .sort_by(|left, right| left.map_id.cmp(&right.map_id));
+        save.validate()
+            .map_err(|source| RuntimeLayerSaveDeltaError::InvalidSaveDelta { source })
+    }
+
+    pub fn restore_layer_state_from_save_delta(
+        &mut self,
+        save: &RuntimeSaveDelta,
+    ) -> Result<usize, RuntimeLayerSaveDeltaError> {
+        save.validate()
+            .map_err(|source| RuntimeLayerSaveDeltaError::InvalidSaveDelta { source })?;
+
+        let mut restored = 0;
+
+        for map_delta in &save.deltas.maps {
+            for layer_override in &map_delta.layer_overrides {
+                self.ensure_layer_exists(&map_delta.map_id, &layer_override.layer_id)?;
+                let state = self.layer_state_mut(&map_delta.map_id, &layer_override.layer_id)?;
+
+                if let Some(visible) = layer_override.visible {
+                    state.visible = visible;
+                }
+                if let Some(opacity) = layer_override.opacity {
+                    state.opacity = opacity;
+                }
+                state.persistence = RuntimeLayerPersistenceMode::Persistent;
+                restored += 1;
+            }
+        }
+
+        Ok(restored)
+    }
+
     fn set_layer_visibility(
         &mut self,
         action: SetLayerVisibilityAction,
@@ -588,6 +754,66 @@ impl RuntimePreview {
             });
     }
 
+    fn collect_persistent_layer_changes(&self) -> Vec<RuntimePersistentLayerChange> {
+        let defaults = initial_layer_states(&self.maps)
+            .into_iter()
+            .map(|state| ((state.map_id.clone(), state.layer_id.clone()), state))
+            .collect::<HashMap<_, _>>();
+        let mut changes = BTreeMap::<(String, String), RuntimePersistentLayerChange>::new();
+
+        for state in self
+            .state
+            .layer_states
+            .iter()
+            .filter(|state| state.persistence == RuntimeLayerPersistenceMode::Persistent)
+        {
+            let default = defaults.get(&(state.map_id.clone(), state.layer_id.clone()));
+            let visible = default
+                .filter(|default| default.visible != state.visible)
+                .map(|_| state.visible);
+            let opacity = default
+                .filter(|default| layer_opacity_changed(default.opacity, state.opacity))
+                .map(|_| state.opacity);
+
+            if visible.is_none() && opacity.is_none() {
+                continue;
+            }
+
+            changes.insert(
+                (state.map_id.clone(), state.layer_id.clone()),
+                RuntimePersistentLayerChange {
+                    map_id: state.map_id.clone(),
+                    layer_id: state.layer_id.clone(),
+                    visible,
+                    opacity,
+                },
+            );
+        }
+
+        for pending in &self.state.pending_persistent_layer_changes {
+            let change = changes
+                .entry((pending.map_id.clone(), pending.layer_id.clone()))
+                .or_insert_with(|| RuntimePersistentLayerChange {
+                    map_id: pending.map_id.clone(),
+                    layer_id: pending.layer_id.clone(),
+                    visible: None,
+                    opacity: None,
+                });
+
+            if pending.visible.is_some() {
+                change.visible = pending.visible;
+            }
+            if pending.opacity.is_some() {
+                change.opacity = pending.opacity;
+            }
+        }
+
+        changes
+            .into_values()
+            .filter(|change| change.visible.is_some() || change.opacity.is_some())
+            .collect()
+    }
+
     fn active_map(&self) -> Result<&TileMap, RuntimePreviewError> {
         self.maps.get(&self.state.active_map_id).ok_or_else(|| {
             RuntimePreviewError::MissingActiveMap {
@@ -650,6 +876,47 @@ fn initial_layer_states(maps: &HashMap<String, TileMap>) -> Vec<RuntimeLayerStat
             .then_with(|| left.layer_id.cmp(&right.layer_id))
     });
     states
+}
+
+fn upsert_runtime_map_layer_delta(maps: &mut Vec<RuntimeMapDelta>, map_delta: RuntimeMapDelta) {
+    if let Some(existing_map) = maps
+        .iter_mut()
+        .find(|existing_map| existing_map.map_id == map_delta.map_id)
+    {
+        for layer_override in map_delta.layer_overrides {
+            upsert_runtime_layer_override(&mut existing_map.layer_overrides, layer_override);
+        }
+        existing_map
+            .layer_overrides
+            .sort_by(|left, right| left.layer_id.cmp(&right.layer_id));
+        return;
+    }
+
+    maps.push(map_delta);
+}
+
+fn upsert_runtime_layer_override(
+    layers: &mut Vec<RuntimeLayerOverrideDelta>,
+    layer_override: RuntimeLayerOverrideDelta,
+) {
+    if let Some(existing_layer) = layers
+        .iter_mut()
+        .find(|existing_layer| existing_layer.layer_id == layer_override.layer_id)
+    {
+        if layer_override.visible.is_some() {
+            existing_layer.visible = layer_override.visible;
+        }
+        if layer_override.opacity.is_some() {
+            existing_layer.opacity = layer_override.opacity;
+        }
+        return;
+    }
+
+    layers.push(layer_override);
+}
+
+fn layer_opacity_changed(left: f32, right: f32) -> bool {
+    (left - right).abs() > f32::EPSILON
 }
 
 fn find_player_spawn(scene: &SceneDocument) -> Option<&SceneEntity> {
@@ -802,6 +1069,8 @@ fn distance(left: ScenePosition, right: ScenePosition) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use tiles_core::sample_runtime_save_delta;
+
     use super::*;
 
     #[test]
@@ -996,6 +1265,154 @@ mod tests {
             runtime.state().pending_persistent_layer_changes[0].opacity,
             Some(0.4)
         );
+    }
+
+    #[test]
+    fn persistent_layer_actions_write_visibility_and_opacity_save_deltas() {
+        let mut runtime = RuntimePreview::sample().expect("sample runtime should load");
+
+        runtime
+            .apply_layer_action(RuntimeLayerAction::SetLayerVisibility(
+                SetLayerVisibilityAction {
+                    map_id: "map.village".to_string(),
+                    layer_id: "lighting".to_string(),
+                    visible: false,
+                    persistence: RuntimeLayerPersistenceMode::Persistent,
+                },
+            ))
+            .expect("persistent visibility action should apply");
+        runtime
+            .apply_layer_action(RuntimeLayerAction::SetLayerOpacity(SetLayerOpacityAction {
+                map_id: "map.village".to_string(),
+                layer_id: "lighting".to_string(),
+                opacity: 0.4,
+                persistence: RuntimeLayerPersistenceMode::Persistent,
+            }))
+            .expect("persistent opacity action should apply");
+        runtime
+            .apply_layer_action(RuntimeLayerAction::SetLayerOpacity(SetLayerOpacityAction {
+                map_id: "map.village".to_string(),
+                layer_id: "decor".to_string(),
+                opacity: 0.25,
+                persistence: RuntimeLayerPersistenceMode::Temporary,
+            }))
+            .expect("temporary opacity action should apply");
+        runtime
+            .apply_layer_action(RuntimeLayerAction::SetLayerVisibility(
+                SetLayerVisibilityAction {
+                    map_id: "map.village".to_string(),
+                    layer_id: "overlays".to_string(),
+                    visible: false,
+                    persistence: RuntimeLayerPersistenceMode::Session,
+                },
+            ))
+            .expect("session visibility action should apply");
+
+        let mut save = sample_runtime_save_delta();
+        save.deltas.maps.clear();
+        runtime
+            .write_persistent_layer_changes_to_save_delta(&mut save)
+            .expect("persistent layer changes should write into save delta");
+
+        assert_eq!(save.deltas.maps.len(), 1);
+        let map_delta = &save.deltas.maps[0];
+        assert_eq!(map_delta.map_id, "map.village");
+        assert_eq!(map_delta.layer_overrides.len(), 1);
+        assert_eq!(map_delta.layer_overrides[0].layer_id, "lighting");
+        assert_eq!(map_delta.layer_overrides[0].visible, Some(false));
+        assert_eq!(map_delta.layer_overrides[0].opacity, Some(0.4));
+        save.validate()
+            .expect("runtime save delta with layer overrides should validate");
+    }
+
+    #[test]
+    fn runtime_layer_save_delta_restore_round_trips_persistent_layer_state() {
+        let mut source = RuntimePreview::sample().expect("source runtime should load");
+        source
+            .apply_layer_action(RuntimeLayerAction::SetLayerVisibility(
+                SetLayerVisibilityAction {
+                    map_id: "map.village".to_string(),
+                    layer_id: "lighting".to_string(),
+                    visible: false,
+                    persistence: RuntimeLayerPersistenceMode::Persistent,
+                },
+            ))
+            .expect("persistent visibility action should apply");
+        source
+            .apply_layer_action(RuntimeLayerAction::SetLayerOpacity(SetLayerOpacityAction {
+                map_id: "map.village".to_string(),
+                layer_id: "lighting".to_string(),
+                opacity: 0.4,
+                persistence: RuntimeLayerPersistenceMode::Persistent,
+            }))
+            .expect("persistent opacity action should apply");
+
+        let mut save = sample_runtime_save_delta();
+        save.deltas.maps.clear();
+        source
+            .write_persistent_layer_changes_to_save_delta(&mut save)
+            .expect("source layer state should write into save delta");
+
+        let mut restored_runtime = RuntimePreview::sample().expect("restored runtime should load");
+        let restored = restored_runtime
+            .restore_layer_state_from_save_delta(&save)
+            .expect("saved layer state should restore");
+        let restored_layer = restored_runtime
+            .state()
+            .layer_states
+            .iter()
+            .find(|state| state.map_id == "map.village" && state.layer_id == "lighting")
+            .expect("lighting layer state should exist");
+
+        assert_eq!(restored, 1);
+        assert!(!restored_layer.visible);
+        assert_eq!(restored_layer.opacity, 0.4);
+        assert_eq!(
+            restored_layer.persistence,
+            RuntimeLayerPersistenceMode::Persistent
+        );
+
+        let mut resaved = sample_runtime_save_delta();
+        resaved.deltas.maps.clear();
+        restored_runtime
+            .write_persistent_layer_changes_to_save_delta(&mut resaved)
+            .expect("restored persistent layer state should write back into save delta");
+
+        assert_eq!(
+            resaved.deltas.maps[0].layer_overrides[0],
+            save.deltas.maps[0].layer_overrides[0]
+        );
+    }
+
+    #[test]
+    fn temporary_and_session_layer_changes_do_not_write_save_deltas() {
+        let mut runtime = RuntimePreview::sample().expect("sample runtime should load");
+        runtime
+            .apply_layer_action(RuntimeLayerAction::SetLayerOpacity(SetLayerOpacityAction {
+                map_id: "map.village".to_string(),
+                layer_id: "decor".to_string(),
+                opacity: 0.25,
+                persistence: RuntimeLayerPersistenceMode::Temporary,
+            }))
+            .expect("temporary opacity action should apply");
+        runtime
+            .apply_layer_action(RuntimeLayerAction::SetLayerVisibility(
+                SetLayerVisibilityAction {
+                    map_id: "map.village".to_string(),
+                    layer_id: "overlays".to_string(),
+                    visible: false,
+                    persistence: RuntimeLayerPersistenceMode::Session,
+                },
+            ))
+            .expect("session visibility action should apply");
+
+        let mut save = sample_runtime_save_delta();
+        save.deltas.maps.clear();
+        runtime
+            .write_persistent_layer_changes_to_save_delta(&mut save)
+            .expect("non-persistent layer changes should not fail save delta writing");
+
+        assert!(save.deltas.maps.is_empty());
     }
 
     #[test]
