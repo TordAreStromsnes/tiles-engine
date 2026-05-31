@@ -87,14 +87,20 @@ or focused edit completes.
 
 ## Restore Behavior
 
-Restore implementation is follow-up work. The intended behavior is
-restore-as-copy first: the editor creates a recovered project copy or preview
-state from a selected entry, validates the hashes, and asks the creator before
-replacing authored project files.
+Issue #163 adds the first restore workflow. The desktop editor can list local
+history entries for the active project, show affected project-relative files,
+and restore retained `fullSnapshot` entries as a separate recovery project
+folder. The current `.tilesproj` is never overwritten by this workflow.
+
+Delta and changed-file entries stay visible in the list but are not restored in
+this slice. Their metadata reports a recoverable status so the creator can see
+why a copy restore is unavailable. Entries whose artifacts were pruned by
+retention are also listed for audit value, but cannot produce a recovery copy.
 
 Direct overwrite restore is intentionally deferred because incorrect reverse
-deltas could destroy work. For V0, metadata stores enough information to verify
-before/after hashes and report when required artifacts have been pruned.
+deltas could destroy work. Replay-based delta restore, hash validation UI, and
+"replace current project" confirmation belong in later slices after restore as
+copy is boring and trustworthy.
 
 ## Risks
 

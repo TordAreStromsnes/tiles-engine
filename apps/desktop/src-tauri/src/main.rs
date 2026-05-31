@@ -232,6 +232,55 @@ struct BatchSpriteAssetImportResult {
     history_path: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectHistoryListRequest {
+    project_root: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectHistoryListResult {
+    ok: bool,
+    message: String,
+    project_root: String,
+    history_path: Option<String>,
+    entries: Vec<ProjectHistoryEntrySummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectHistoryEntrySummary {
+    id: String,
+    created_at_utc: String,
+    summary: String,
+    action_kind: String,
+    storage_kind: String,
+    storage_status: String,
+    changed_file_count: usize,
+    affected_files: Vec<String>,
+    restore_available: bool,
+    invalid_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectHistoryRestoreRequest {
+    project_root: String,
+    entry_id: String,
+    recovery_root: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectHistoryRestoreResult {
+    ok: bool,
+    message: String,
+    entry_id: String,
+    recovery_root: Option<String>,
+    restored_file_count: usize,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BatchSpriteAssetImportItemResult {
@@ -345,6 +394,36 @@ fn persist_batch_sprite_asset_import(
             warning_count: 0,
             results: Vec::new(),
             history_path: None,
+        },
+    }
+}
+
+#[tauri::command]
+fn list_project_history(request: ProjectHistoryListRequest) -> ProjectHistoryListResult {
+    match list_project_history_entries(&request) {
+        Ok(result) => result,
+        Err(message) => ProjectHistoryListResult {
+            ok: false,
+            message,
+            project_root: request.project_root.trim().to_string(),
+            history_path: None,
+            entries: Vec::new(),
+        },
+    }
+}
+
+#[tauri::command]
+fn restore_project_history_entry(
+    request: ProjectHistoryRestoreRequest,
+) -> ProjectHistoryRestoreResult {
+    match restore_project_history_entry_as_copy(&request) {
+        Ok(result) => result,
+        Err(message) => ProjectHistoryRestoreResult {
+            ok: false,
+            message,
+            entry_id: request.entry_id.trim().to_string(),
+            recovery_root: None,
+            restored_file_count: 0,
         },
     }
 }
@@ -754,6 +833,289 @@ fn validate_project_relative_path(path: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn list_project_history_entries(
+    request: &ProjectHistoryListRequest,
+) -> Result<ProjectHistoryListResult, String> {
+    let project_root = project_template_root_from_value(&request.project_root)?;
+    let project = load_project(&project_root).map_err(|error| {
+        format!(
+            "Cannot list project history because project files could not be loaded from {}: {error}",
+            project_root.display()
+        )
+    })?;
+    let project_id = &project.manifest.project.id;
+    let adapter = desktop_project_history_adapter(&project_root, project_id)?;
+    let document = adapter.read_document().map_err(|error| error.to_string())?;
+
+    let Some(document) = document else {
+        return Ok(ProjectHistoryListResult {
+            ok: true,
+            message: "No local project history exists yet.".to_string(),
+            project_root: project_root.display().to_string(),
+            history_path: Some(adapter.document_path().display().to_string()),
+            entries: Vec::new(),
+        });
+    };
+
+    let mut entries = document
+        .entries
+        .iter()
+        .map(project_history_entry_summary)
+        .collect::<Vec<_>>();
+    entries.reverse();
+
+    Ok(ProjectHistoryListResult {
+        ok: true,
+        message: format!("Loaded {} project history entrie(s).", entries.len()),
+        project_root: project_root.display().to_string(),
+        history_path: Some(adapter.document_path().display().to_string()),
+        entries,
+    })
+}
+
+fn restore_project_history_entry_as_copy(
+    request: &ProjectHistoryRestoreRequest,
+) -> Result<ProjectHistoryRestoreResult, String> {
+    let project_root = project_template_root_from_value(&request.project_root)?;
+    let project = load_project(&project_root).map_err(|error| {
+        format!(
+            "Cannot restore project history because project files could not be loaded from {}: {error}",
+            project_root.display()
+        )
+    })?;
+    let project_id = &project.manifest.project.id;
+    let adapter = desktop_project_history_adapter(&project_root, project_id)?;
+    let document = adapter.read_document().map_err(|error| error.to_string())?;
+    let Some(document) = document else {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: "No local project history exists yet.".to_string(),
+            entry_id: request.entry_id.clone(),
+            recovery_root: None,
+            restored_file_count: 0,
+        });
+    };
+    let entry_id = request.entry_id.trim();
+    let Some(entry) = document.entries.iter().find(|entry| entry.id == entry_id) else {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: format!("History entry `{entry_id}` was not found."),
+            entry_id: entry_id.to_string(),
+            recovery_root: None,
+            restored_file_count: 0,
+        });
+    };
+
+    if entry.storage.status == ProjectHistoryStorageStatus::Pruned {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: format!("History entry `{entry_id}` has been pruned by retention."),
+            entry_id: entry_id.to_string(),
+            recovery_root: None,
+            restored_file_count: 0,
+        });
+    }
+
+    if entry.storage.kind != ProjectHistoryEntryStorageKind::FullSnapshot {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: "Only retained full-snapshot history entries can be restored as copies in this slice.".to_string(),
+            entry_id: entry_id.to_string(),
+            recovery_root: None,
+            restored_file_count: 0,
+        });
+    }
+
+    let Some(snapshot_path) = entry.storage.snapshot_path.as_deref() else {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: format!("History entry `{entry_id}` is missing its snapshot path."),
+            entry_id: entry_id.to_string(),
+            recovery_root: None,
+            restored_file_count: 0,
+        });
+    };
+    let snapshot_root = adapter.root().join(snapshot_path);
+    if !snapshot_root.is_dir() {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: format!(
+                "History snapshot `{}` is missing or no longer readable.",
+                snapshot_root.display()
+            ),
+            entry_id: entry_id.to_string(),
+            recovery_root: None,
+            restored_file_count: 0,
+        });
+    }
+
+    let recovery_root = project_history_recovery_root(&project_root, entry_id, request)?;
+    if recovery_root == project_root {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: "Recovery root must be separate from the current project root.".to_string(),
+            entry_id: entry_id.to_string(),
+            recovery_root: Some(recovery_root.display().to_string()),
+            restored_file_count: 0,
+        });
+    }
+    if recovery_root.exists() && directory_has_entries(&recovery_root)? {
+        return Ok(ProjectHistoryRestoreResult {
+            ok: false,
+            message: format!(
+                "Recovery root `{}` already contains files.",
+                recovery_root.display()
+            ),
+            entry_id: entry_id.to_string(),
+            recovery_root: Some(recovery_root.display().to_string()),
+            restored_file_count: 0,
+        });
+    }
+
+    let restored_file_count = copy_directory_contents(&snapshot_root, &recovery_root)?;
+    load_project(&recovery_root).map_err(|error| {
+        format!(
+            "Recovery copy was written to `{}`, but it did not load as a project: {error}",
+            recovery_root.display()
+        )
+    })?;
+
+    Ok(ProjectHistoryRestoreResult {
+        ok: true,
+        message: format!(
+            "Restored history entry `{entry_id}` as a recovery copy at `{}`.",
+            recovery_root.display()
+        ),
+        entry_id: entry_id.to_string(),
+        recovery_root: Some(recovery_root.display().to_string()),
+        restored_file_count,
+    })
+}
+
+fn project_history_entry_summary(entry: &ProjectHistoryEntry) -> ProjectHistoryEntrySummary {
+    let restore_available = entry.storage.kind == ProjectHistoryEntryStorageKind::FullSnapshot
+        && entry.storage.status == ProjectHistoryStorageStatus::Retained
+        && entry.storage.snapshot_path.is_some();
+    let invalid_reason = if entry.storage.status == ProjectHistoryStorageStatus::Pruned {
+        Some("History storage was pruned by retention.".to_string())
+    } else if entry.storage.kind != ProjectHistoryEntryStorageKind::FullSnapshot {
+        Some("Delta-only entries need a later replay restore implementation.".to_string())
+    } else if entry.storage.snapshot_path.is_none() {
+        Some("Snapshot path is missing.".to_string())
+    } else {
+        None
+    };
+
+    ProjectHistoryEntrySummary {
+        id: entry.id.clone(),
+        created_at_utc: entry.created_at_utc.clone(),
+        summary: entry.summary.clone(),
+        action_kind: serialized_enum_string(&entry.action_kind),
+        storage_kind: serialized_enum_string(&entry.storage.kind),
+        storage_status: serialized_enum_string(&entry.storage.status),
+        changed_file_count: entry.changed_files.len(),
+        affected_files: entry
+            .changed_files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect(),
+        restore_available,
+        invalid_reason,
+    }
+}
+
+fn project_history_recovery_root(
+    project_root: &Path,
+    entry_id: &str,
+    request: &ProjectHistoryRestoreRequest,
+) -> Result<PathBuf, String> {
+    if let Some(recovery_root) = request
+        .recovery_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(PathBuf::from(recovery_root));
+    }
+
+    let parent = project_root.parent().unwrap_or_else(|| Path::new("."));
+    let project_name = project_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("tiles-project");
+    let short_entry = safe_history_id_component(entry_id)
+        .chars()
+        .take(42)
+        .collect::<String>();
+
+    Ok(parent.join(format!("{project_name}.recovery-{short_entry}")))
+}
+
+fn directory_has_entries(path: &Path) -> Result<bool, String> {
+    fs::read_dir(path)
+        .map_err(|error| format!("Failed to inspect directory `{}`: {error}", path.display()))?
+        .next()
+        .transpose()
+        .map_err(|error| format!("Failed to inspect directory `{}`: {error}", path.display()))
+        .map(|entry| entry.is_some())
+}
+
+fn copy_directory_contents(source: &Path, destination: &Path) -> Result<usize, String> {
+    fs::create_dir_all(destination).map_err(|error| {
+        format!(
+            "Failed to create recovery folder `{}`: {error}",
+            destination.display()
+        )
+    })?;
+
+    let mut copied_files = 0;
+    for entry in fs::read_dir(source).map_err(|error| {
+        format!(
+            "Failed to read history snapshot `{}`: {error}",
+            source.display()
+        )
+    })? {
+        let entry = entry.map_err(|error| {
+            format!(
+                "Failed to read history snapshot `{}`: {error}",
+                source.display()
+            )
+        })?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+
+        if source_path.is_dir() {
+            copied_files += copy_directory_contents(&source_path, &destination_path)?;
+        } else {
+            if let Some(parent) = destination_path.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    format!(
+                        "Failed to create recovery folder `{}`: {error}",
+                        parent.display()
+                    )
+                })?;
+            }
+            fs::copy(&source_path, &destination_path).map_err(|error| {
+                format!(
+                    "Failed to copy `{}` to `{}`: {error}",
+                    source_path.display(),
+                    destination_path.display()
+                )
+            })?;
+            copied_files += 1;
+        }
+    }
+
+    Ok(copied_files)
+}
+
+fn serialized_enum_string<T: Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn record_project_template_history(
@@ -2376,6 +2738,8 @@ fn main() {
             preview_sprite_asset_import,
             persist_sprite_asset_import,
             persist_batch_sprite_asset_import,
+            list_project_history,
+            restore_project_history_entry,
             list_runtime_save_slots,
             save_runtime_snapshot,
             load_runtime_snapshot,
@@ -2779,6 +3143,152 @@ mod tests {
     }
 
     #[test]
+    fn project_history_list_returns_created_project_entry() {
+        let project_root = temp_workspace_root("history-list-project");
+        let result = create_project_from_template(DesktopProjectTemplateCreateRequest {
+            project_root: project_root.display().to_string(),
+            project_id: "history-list-project".to_string(),
+            project_name: "History List Project".to_string(),
+            template_id: tiles_core::TOP_DOWN_ADVENTURE_STARTER_TEMPLATE_ID.to_string(),
+        });
+
+        let list = list_project_history(ProjectHistoryListRequest {
+            project_root: project_root.display().to_string(),
+        });
+        let history_path = list.history_path.as_ref().map(PathBuf::from);
+
+        assert!(result.ok, "{}", result.message);
+        assert!(list.ok, "{}", list.message);
+        assert_eq!(list.project_root, project_root.display().to_string());
+        assert_eq!(list.entries.len(), 1);
+        assert!(list.entries[0].restore_available);
+        assert_eq!(list.entries[0].action_kind, "projectCreated");
+        assert!(list.entries[0]
+            .affected_files
+            .iter()
+            .any(|path| path.ends_with("placeholder-hero.png")));
+        assert!(!project_root
+            .join(tiles_core::PROJECT_HISTORY_DOCUMENT_FILE_NAME)
+            .exists());
+
+        let _ = fs::remove_dir_all(&project_root);
+        if let Some(history_path) = history_path {
+            cleanup_history_document(&history_path);
+        }
+    }
+
+    #[test]
+    fn project_history_restore_creates_copy_without_overwriting_project() {
+        let project_root = temp_workspace_root("history-restore-project");
+        let recovery_root = temp_workspace_root("history-restore-recovery");
+        let _ = fs::remove_dir_all(&recovery_root);
+        let result = create_project_from_template(DesktopProjectTemplateCreateRequest {
+            project_root: project_root.display().to_string(),
+            project_id: "history-restore-project".to_string(),
+            project_name: "History Restore Project".to_string(),
+            template_id: tiles_core::TOP_DOWN_ADVENTURE_STARTER_TEMPLATE_ID.to_string(),
+        });
+        let list = list_project_history(ProjectHistoryListRequest {
+            project_root: project_root.display().to_string(),
+        });
+        let entry = list
+            .entries
+            .iter()
+            .find(|entry| entry.restore_available)
+            .expect("created project history entry should be restorable");
+
+        let restore = restore_project_history_entry(ProjectHistoryRestoreRequest {
+            project_root: project_root.display().to_string(),
+            entry_id: entry.id.clone(),
+            recovery_root: Some(recovery_root.display().to_string()),
+        });
+        let recovered = load_project(&recovery_root).expect("recovery copy should load");
+        let history_path = list.history_path.as_ref().map(PathBuf::from);
+
+        assert!(result.ok, "{}", result.message);
+        assert!(list.ok, "{}", list.message);
+        assert!(restore.ok, "{}", restore.message);
+        assert!(restore.restored_file_count > 0);
+        assert_eq!(
+            restore.recovery_root.as_deref(),
+            Some(recovery_root.to_str().expect("temp path should be UTF-8"))
+        );
+        assert!(project_root.join(MANIFEST_FILE).is_file());
+        assert!(project_root
+            .join(ASSETS_DIR)
+            .join("generated")
+            .join("placeholder-hero.png")
+            .is_file());
+        assert!(recovery_root.join(MANIFEST_FILE).is_file());
+        assert!(recovery_root
+            .join(ASSETS_DIR)
+            .join("generated")
+            .join("placeholder-hero.png")
+            .is_file());
+        assert_eq!(recovered.manifest.project.id, "history-restore-project");
+
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&recovery_root);
+        if let Some(history_path) = history_path {
+            cleanup_history_document(&history_path);
+        }
+    }
+
+    #[test]
+    fn project_history_restore_reports_missing_snapshot_as_recoverable_error() {
+        let project_root = temp_workspace_root("history-missing-snapshot-project");
+        let recovery_root = temp_workspace_root("history-missing-snapshot-recovery");
+        let _ = fs::remove_dir_all(&recovery_root);
+        let result = create_project_from_template(DesktopProjectTemplateCreateRequest {
+            project_root: project_root.display().to_string(),
+            project_id: "history-missing-snapshot-project".to_string(),
+            project_name: "History Missing Snapshot Project".to_string(),
+            template_id: tiles_core::TOP_DOWN_ADVENTURE_STARTER_TEMPLATE_ID.to_string(),
+        });
+        let list = list_project_history(ProjectHistoryListRequest {
+            project_root: project_root.display().to_string(),
+        });
+        let history_path = list
+            .history_path
+            .as_ref()
+            .map(PathBuf::from)
+            .expect("history path should be returned");
+        let history_root = history_path
+            .parent()
+            .expect("history path should have parent")
+            .to_path_buf();
+        let history = read_history_document(&Some(history_path.display().to_string())).1;
+        let entry = history
+            .entries
+            .iter()
+            .find(|entry| entry.storage.snapshot_path.is_some())
+            .expect("history should include a snapshot entry");
+        let snapshot_path = entry
+            .storage
+            .snapshot_path
+            .as_deref()
+            .expect("snapshot path should exist");
+        fs::remove_dir_all(history_root.join(snapshot_path))
+            .expect("snapshot artifact should be removable");
+
+        let restore = restore_project_history_entry(ProjectHistoryRestoreRequest {
+            project_root: project_root.display().to_string(),
+            entry_id: entry.id.clone(),
+            recovery_root: Some(recovery_root.display().to_string()),
+        });
+
+        assert!(result.ok, "{}", result.message);
+        assert!(list.ok, "{}", list.message);
+        assert!(!restore.ok);
+        assert!(restore.message.contains("missing"));
+        assert!(!recovery_root.exists());
+
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&recovery_root);
+        cleanup_history_document(&history_path);
+    }
+
+    #[test]
     fn create_project_template_rejects_non_empty_folder() {
         let project_root = temp_workspace_root("template-existing");
         write_fixture(&project_root.join("keep.txt"), b"existing");
@@ -2909,6 +3419,60 @@ mod tests {
         let _ = fs::remove_dir_all(&project_root);
         let _ = fs::remove_dir_all(&source_root);
         cleanup_history_document(&history_path);
+    }
+
+    #[test]
+    fn project_history_restore_rejects_delta_entry_with_recoverable_error() {
+        let project_root = temp_workspace_root("history-delta-project");
+        let source_root = temp_workspace_root("history-delta-source");
+        let recovery_root = temp_workspace_root("history-delta-recovery");
+        let source_path = source_root.join("hero.png");
+        let project =
+            tiles_core::TilesProject::starter("history-delta-project", "History Delta Project");
+        let _ = fs::remove_dir_all(&recovery_root);
+        save_project(&project, &project_root).expect("project should save");
+        write_fixture(&source_path, PNG_2X3_HEADER);
+
+        let import = persist_sprite_asset_import(SpriteAssetImportRequest {
+            project_root: project_root.display().to_string(),
+            asset_id: "sprite.hero".to_string(),
+            name: "Hero".to_string(),
+            source_path: source_path.display().to_string(),
+            target_path: Some("assets/sprites/hero.png".to_string()),
+        });
+        let list = list_project_history(ProjectHistoryListRequest {
+            project_root: project_root.display().to_string(),
+        });
+        let entry = list
+            .entries
+            .iter()
+            .find(|entry| entry.storage_kind == "delta")
+            .expect("sprite import should record a delta history entry");
+
+        let restore = restore_project_history_entry(ProjectHistoryRestoreRequest {
+            project_root: project_root.display().to_string(),
+            entry_id: entry.id.clone(),
+            recovery_root: Some(recovery_root.display().to_string()),
+        });
+        let history_path = import.history_path.as_ref().map(PathBuf::from);
+
+        assert!(import.ok, "{}", import.message);
+        assert!(list.ok, "{}", list.message);
+        assert!(!entry.restore_available);
+        assert!(entry
+            .invalid_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Delta-only")));
+        assert!(!restore.ok);
+        assert!(restore.message.contains("full-snapshot"));
+        assert!(!recovery_root.exists());
+
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+        let _ = fs::remove_dir_all(&recovery_root);
+        if let Some(history_path) = history_path {
+            cleanup_history_document(&history_path);
+        }
     }
 
     #[test]
