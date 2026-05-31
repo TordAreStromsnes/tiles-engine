@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tiles-engine.dev/schemas/tiles-project-history.schema.json",
+  "title": "Tiles Project History",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "engineVersion",
+    "projectId",
+    "projectContentHash",
+    "storageProfile",
+    "createdAtUtc",
+    "updatedAtUtc",
+    "retention",
+    "entries"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 0 },
+    "engineVersion": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "projectContentHash": { "type": "string", "minLength": 1 },
+    "storageProfile": { "const": "localAppManaged" },
+    "createdAtUtc": { "type": "string", "minLength": 1 },
+    "updatedAtUtc": { "type": "string", "minLength": 1 },
+    "retention": { "$ref": "#/$defs/retention" },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/entry" }
+    }
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "anyOf": [
+          { "pattern": "^/" },
+          { "pattern": "^\\\\" },
+          { "pattern": "^[A-Za-z]:" },
+          { "pattern": "(^|[\\\\/])\\.\\.([\\\\/]|$)" },
+          { "pattern": "[\\\\/]{2,}" }
+        ]
+      }
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keepLastActions",
+        "keepHourlySnapshotsForHours",
+        "keepDailySnapshotsForDays",
+        "maxStorageMegabytes"
+      ],
+      "properties": {
+        "keepLastActions": { "type": "integer", "minimum": 1 },
+        "keepHourlySnapshotsForHours": { "type": "integer", "minimum": 1 },
+        "keepDailySnapshotsForDays": { "type": "integer", "minimum": 1 },
+        "maxStorageMegabytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "createdAtUtc",
+        "summary",
+        "author",
+        "actionKind",
+        "projectContentHashBefore",
+        "projectContentHashAfter",
+        "storage",
+        "changedFiles"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "createdAtUtc": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1 },
+        "author": { "$ref": "#/$defs/author" },
+        "actionKind": {
+          "type": "string",
+          "enum": [
+            "projectCreated",
+            "manualCheckpoint",
+            "assetEdited",
+            "mapEdited",
+            "sceneEdited",
+            "generatorRun",
+            "import",
+            "export",
+            "settingsChanged",
+            "bulkOperation",
+            "other"
+          ]
+        },
+        "projectContentHashBefore": { "type": "string", "minLength": 1 },
+        "projectContentHashAfter": { "type": "string", "minLength": 1 },
+        "storage": { "$ref": "#/$defs/storage" },
+        "changedFiles": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/changedFile" }
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
+      }
+    },
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["user", "system", "generator", "importer", "assistant"]
+        },
+        "id": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string", "minLength": 1 }
+      },
+      "anyOf": [{ "required": ["id"] }, { "required": ["displayName"] }]
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "status"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["fullSnapshot", "changedFiles", "delta"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["retained", "pruned"]
+        },
+        "snapshotPath": { "$ref": "#/$defs/relativePath" },
+        "deltaPath": { "$ref": "#/$defs/relativePath" }
+      }
+    },
+    "changedFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "changeKind", "contentKind", "storageStrategy"],
+      "properties": {
+        "path": { "$ref": "#/$defs/relativePath" },
+        "changeKind": {
+          "type": "string",
+          "enum": ["added", "modified", "deleted", "moved"]
+        },
+        "contentKind": {
+          "type": "string",
+          "enum": ["json", "text", "png", "binary"]
+        },
+        "storageStrategy": {
+          "type": "string",
+          "enum": ["snapshotCopy", "textDiff", "structuredDelta", "binaryCopy"]
+        },
+        "previousPath": { "$ref": "#/$defs/relativePath" },
+        "beforeHash": { "type": "string", "minLength": 1 },
+        "afterHash": { "type": "string", "minLength": 1 },
+        "beforeStoragePath": { "$ref": "#/$defs/relativePath" },
+        "afterStoragePath": { "$ref": "#/$defs/relativePath" },
+        "diffPath": { "$ref": "#/$defs/relativePath" }
+      }
+    }
+  }
+}
