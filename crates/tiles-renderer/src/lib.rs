@@ -511,6 +511,27 @@ pub enum PreviewSnapshotValidationError {
     InvalidCamera(Camera2dValidationError),
     InvalidSceneBatch(SpriteBatchValidationError),
     InvalidEditorOverlayBatch(SpriteBatchValidationError),
+    InvalidLighting(PreviewLightingValidationError),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreviewLightingValidationError {
+    InvalidAmbientColor,
+    InvalidAmbientIntensity,
+    EmptyLightId,
+    InvalidLightPosition { id: String },
+    InvalidLightDirection { id: String },
+    InvalidLightConeAngle { id: String },
+    InvalidLightColor { id: String },
+    InvalidLightIntensity { id: String },
+    InvalidLightRadius { id: String },
+    EmptyOccluderId,
+    InvalidOccluderPosition { id: String },
+    InvalidOccluderSize { id: String },
+    InvalidOccluderOpacity { id: String },
+    EmptyProbeId,
+    InvalidProbePosition { id: String },
+    InvalidProbeLevel { id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -547,6 +568,87 @@ pub struct SpriteMotionPath {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PreviewLighting {
+    pub ambient_color: [f32; 3],
+    pub ambient_intensity: f32,
+    #[serde(default)]
+    pub lights: Vec<PreviewLight>,
+    #[serde(default)]
+    pub occluders: Vec<PreviewLightOccluder>,
+    #[serde(default)]
+    pub probes: Vec<PreviewLightProbe>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewLight {
+    pub id: String,
+    pub kind: PreviewLightKind,
+    pub position: [f32; 3],
+    pub direction_degrees: Option<f32>,
+    pub cone_angle_degrees: Option<f32>,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub radius: f32,
+    pub falloff: PreviewLightFalloff,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewLightKind {
+    Point,
+    Cone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewLightFalloff {
+    Linear,
+    Smooth,
+    InverseSquared,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewLightOccluder {
+    pub id: String,
+    pub shape: PreviewLightOccluderShape,
+    pub opacity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PreviewLightOccluderShape {
+    None,
+    Rect {
+        center: [f32; 3],
+        width: f32,
+        height: f32,
+    },
+    Circle {
+        center: [f32; 3],
+        radius: f32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewLightProbe {
+    pub id: String,
+    pub position: [f32; 3],
+    pub ambient_level: f32,
+    pub direct_level: f32,
+    pub total_level: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PreviewSnapshot {
     pub schema_version: u32,
     pub source: String,
@@ -554,6 +656,8 @@ pub struct PreviewSnapshot {
     pub camera: Camera2d,
     pub scene_batch: SpriteBatch,
     pub editor_overlay_batch: SpriteBatch,
+    #[serde(default)]
+    pub lighting: PreviewLighting,
 }
 
 impl fmt::Display for PreviewSceneValidationError {
@@ -591,6 +695,9 @@ impl fmt::Display for PreviewSnapshotValidationError {
                 formatter,
                 "preview snapshot editor overlay batch is invalid: {error:?}"
             ),
+            Self::InvalidLighting(error) => {
+                write!(formatter, "preview snapshot lighting is invalid: {error:?}")
+            }
         }
     }
 }
@@ -602,6 +709,229 @@ impl NativeRendererPlan {
         match &self.backend {
             RenderBackend::NativeGpu { api } => format!("Native Rust GPU renderer ({api})"),
         }
+    }
+}
+
+impl Default for PreviewLighting {
+    fn default() -> Self {
+        Self {
+            ambient_color: [1.0, 1.0, 1.0],
+            ambient_intensity: 0.0,
+            lights: Vec::new(),
+            occluders: Vec::new(),
+            probes: Vec::new(),
+        }
+    }
+}
+
+impl PreviewLighting {
+    pub fn validate(&self) -> Result<(), PreviewLightingValidationError> {
+        if !is_unit_rgb(self.ambient_color) {
+            return Err(PreviewLightingValidationError::InvalidAmbientColor);
+        }
+
+        if !self.ambient_intensity.is_finite() || self.ambient_intensity < 0.0 {
+            return Err(PreviewLightingValidationError::InvalidAmbientIntensity);
+        }
+
+        for light in &self.lights {
+            light.validate()?;
+        }
+
+        for occluder in &self.occluders {
+            occluder.validate()?;
+        }
+
+        for probe in &self.probes {
+            probe.validate()?;
+        }
+
+        Ok(())
+    }
+
+    pub fn enabled_light_count(&self) -> usize {
+        self.lights.iter().filter(|light| light.enabled).count()
+    }
+}
+
+impl PreviewLight {
+    pub fn point(
+        id: impl Into<String>,
+        position: [f32; 3],
+        color: [f32; 3],
+        intensity: f32,
+        radius: f32,
+        falloff: PreviewLightFalloff,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: PreviewLightKind::Point,
+            position,
+            direction_degrees: None,
+            cone_angle_degrees: None,
+            color,
+            intensity,
+            radius,
+            falloff,
+            enabled: true,
+        }
+    }
+
+    pub fn cone(
+        id: impl Into<String>,
+        position: [f32; 3],
+        direction_degrees: f32,
+        cone_angle_degrees: f32,
+        color: [f32; 3],
+        intensity: f32,
+        radius: f32,
+        falloff: PreviewLightFalloff,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: PreviewLightKind::Cone,
+            position,
+            direction_degrees: Some(direction_degrees),
+            cone_angle_degrees: Some(cone_angle_degrees),
+            color,
+            intensity,
+            radius,
+            falloff,
+            enabled: true,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), PreviewLightingValidationError> {
+        if self.id.trim().is_empty() {
+            return Err(PreviewLightingValidationError::EmptyLightId);
+        }
+
+        if !is_finite_point3(self.position) {
+            return Err(PreviewLightingValidationError::InvalidLightPosition {
+                id: self.id.clone(),
+            });
+        }
+
+        if !is_unit_rgb(self.color) {
+            return Err(PreviewLightingValidationError::InvalidLightColor {
+                id: self.id.clone(),
+            });
+        }
+
+        if !self.intensity.is_finite() || self.intensity < 0.0 {
+            return Err(PreviewLightingValidationError::InvalidLightIntensity {
+                id: self.id.clone(),
+            });
+        }
+
+        if !self.radius.is_finite() || self.radius <= 0.0 {
+            return Err(PreviewLightingValidationError::InvalidLightRadius {
+                id: self.id.clone(),
+            });
+        }
+
+        if self
+            .direction_degrees
+            .is_some_and(|direction| !direction.is_finite())
+        {
+            return Err(PreviewLightingValidationError::InvalidLightDirection {
+                id: self.id.clone(),
+            });
+        }
+
+        if self
+            .cone_angle_degrees
+            .is_some_and(|angle| !angle.is_finite() || angle <= 0.0 || angle > 360.0)
+        {
+            return Err(PreviewLightingValidationError::InvalidLightConeAngle {
+                id: self.id.clone(),
+            });
+        }
+
+        if self.kind == PreviewLightKind::Cone
+            && (self.direction_degrees.is_none() || self.cone_angle_degrees.is_none())
+        {
+            return Err(PreviewLightingValidationError::InvalidLightConeAngle {
+                id: self.id.clone(),
+            });
+        }
+
+        Ok(())
+    }
+}
+
+impl PreviewLightOccluder {
+    pub fn validate(&self) -> Result<(), PreviewLightingValidationError> {
+        if self.id.trim().is_empty() {
+            return Err(PreviewLightingValidationError::EmptyOccluderId);
+        }
+
+        if !self.opacity.is_finite() || !(0.0..=1.0).contains(&self.opacity) {
+            return Err(PreviewLightingValidationError::InvalidOccluderOpacity {
+                id: self.id.clone(),
+            });
+        }
+
+        match self.shape {
+            PreviewLightOccluderShape::None => {}
+            PreviewLightOccluderShape::Rect {
+                center,
+                width,
+                height,
+            } => {
+                if !is_finite_point3(center) {
+                    return Err(PreviewLightingValidationError::InvalidOccluderPosition {
+                        id: self.id.clone(),
+                    });
+                }
+
+                if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+                    return Err(PreviewLightingValidationError::InvalidOccluderSize {
+                        id: self.id.clone(),
+                    });
+                }
+            }
+            PreviewLightOccluderShape::Circle { center, radius } => {
+                if !is_finite_point3(center) {
+                    return Err(PreviewLightingValidationError::InvalidOccluderPosition {
+                        id: self.id.clone(),
+                    });
+                }
+
+                if !radius.is_finite() || radius <= 0.0 {
+                    return Err(PreviewLightingValidationError::InvalidOccluderSize {
+                        id: self.id.clone(),
+                    });
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl PreviewLightProbe {
+    pub fn validate(&self) -> Result<(), PreviewLightingValidationError> {
+        if self.id.trim().is_empty() {
+            return Err(PreviewLightingValidationError::EmptyProbeId);
+        }
+
+        if !is_finite_point3(self.position) {
+            return Err(PreviewLightingValidationError::InvalidProbePosition {
+                id: self.id.clone(),
+            });
+        }
+
+        if !is_unit_level(self.ambient_level)
+            || !is_unit_level(self.direct_level)
+            || !is_unit_level(self.total_level)
+        {
+            return Err(PreviewLightingValidationError::InvalidProbeLevel {
+                id: self.id.clone(),
+            });
+        }
+
+        Ok(())
     }
 }
 
@@ -672,6 +1002,9 @@ impl PreviewSnapshot {
         self.editor_overlay_batch
             .validate()
             .map_err(PreviewSnapshotValidationError::InvalidEditorOverlayBatch)?;
+        self.lighting
+            .validate()
+            .map_err(PreviewSnapshotValidationError::InvalidLighting)?;
 
         Ok(())
     }
@@ -1684,6 +2017,7 @@ pub fn preview_snapshot(scene: &PreviewScene, elapsed_seconds: f32) -> PreviewSn
         camera: preview_camera(scene),
         scene_batch: preview_sprite_batch(scene, elapsed_seconds),
         editor_overlay_batch: preview_editor_overlay_batch(scene, elapsed_seconds),
+        lighting: sample_preview_lighting(),
     }
 }
 
@@ -1798,6 +2132,101 @@ pub fn preview_editor_overlay_batch(scene: &PreviewScene, elapsed_seconds: f32) 
     }
     .to_sprite_batch()
     .expect("preview overlay primitives should convert")
+}
+
+pub fn sample_preview_lighting() -> PreviewLighting {
+    PreviewLighting {
+        ambient_color: [1.0, 1.0, 1.0],
+        ambient_intensity: 0.16,
+        lights: vec![
+            PreviewLight::point(
+                "light.street-lamp",
+                [0.34, 0.24, 1.8],
+                [1.0, 0.82, 0.55],
+                1.25,
+                0.54,
+                PreviewLightFalloff::Smooth,
+            ),
+            PreviewLight::cone(
+                "light.player-flashlight",
+                [-0.48, -0.12, 1.0],
+                0.0,
+                35.0,
+                [0.78, 0.9, 1.0],
+                1.6,
+                0.94,
+                PreviewLightFalloff::Smooth,
+            ),
+        ],
+        occluders: vec![
+            PreviewLightOccluder {
+                id: "occluder.stone-wall".to_string(),
+                shape: PreviewLightOccluderShape::Rect {
+                    center: [0.56, 0.12, 0.0],
+                    width: 0.08,
+                    height: 0.44,
+                },
+                opacity: 0.8,
+            },
+            PreviewLightOccluder {
+                id: "occluder.round-column".to_string(),
+                shape: PreviewLightOccluderShape::Circle {
+                    center: [0.14, -0.12, 0.0],
+                    radius: 0.08,
+                },
+                opacity: 0.75,
+            },
+        ],
+        probes: vec![
+            PreviewLightProbe {
+                id: "probe.lamp-center".to_string(),
+                position: [0.34, 0.24, 0.0],
+                ambient_level: 0.16,
+                direct_level: 1.0,
+                total_level: 1.0,
+            },
+            PreviewLightProbe {
+                id: "probe.flashlight-beam".to_string(),
+                position: [0.18, -0.12, 0.0],
+                ambient_level: 0.16,
+                direct_level: 0.72,
+                total_level: 0.88,
+            },
+        ],
+    }
+}
+
+pub fn preview_lighting_overlay_batch(lighting: &PreviewLighting) -> SpriteBatch {
+    const LIGHT_LAYER: i32 = 700;
+    const OCCLUDER_LAYER: i32 = 710;
+    const PROBE_LAYER: i32 = 720;
+
+    let mut instances = Vec::new();
+
+    for light in lighting.lights.iter().filter(|light| light.enabled) {
+        match light.kind {
+            PreviewLightKind::Point => {
+                push_point_light_overlay(&mut instances, light, LIGHT_LAYER);
+            }
+            PreviewLightKind::Cone => {
+                push_cone_light_overlay(&mut instances, light, LIGHT_LAYER);
+            }
+        }
+    }
+
+    for occluder in &lighting.occluders {
+        push_occluder_overlay(&mut instances, occluder, OCCLUDER_LAYER);
+    }
+
+    for probe in &lighting.probes {
+        push_probe_overlay(&mut instances, probe, PROBE_LAYER);
+    }
+
+    SpriteBatch {
+        schema_version: SPRITE_BATCH_SCHEMA_VERSION,
+        id: "preview.lighting-overlay".to_string(),
+        instances,
+    }
 }
 
 pub fn preview_sprite_batch(scene: &PreviewScene, elapsed_seconds: f32) -> SpriteBatch {
@@ -1919,6 +2348,165 @@ fn overlay_sprite_instance(
     }
 }
 
+fn push_point_light_overlay(instances: &mut Vec<SpriteInstance>, light: &PreviewLight, layer: i32) {
+    let rings = [(1.0, 0.86), (0.68, 0.56), (0.38, 0.26), (0.18, 0.04)];
+
+    for (index, (size_fraction, sample_distance)) in rings.into_iter().enumerate() {
+        let alpha = light_overlay_alpha(light.intensity, light.falloff, sample_distance, 0.2);
+        instances.push(overlay_sprite_instance(
+            format!("preview.light.{}.point-ring-{index}", light.id),
+            [light.position[0], light.position[1]],
+            [
+                light.radius * 2.0 * size_fraction,
+                light.radius * 2.0 * size_fraction,
+            ],
+            OverlayStyle {
+                color: light_overlay_color(light, alpha),
+                layer,
+                depth: index as f32 * 0.001,
+            },
+            0.0,
+        ));
+    }
+}
+
+fn push_cone_light_overlay(instances: &mut Vec<SpriteInstance>, light: &PreviewLight, layer: i32) {
+    const SEGMENTS: usize = 5;
+
+    let direction = light.direction_degrees.unwrap_or(0.0).to_radians();
+    let direction_vector = [direction.cos(), direction.sin()];
+    let cone_angle = light.cone_angle_degrees.unwrap_or(45.0).to_radians();
+    let half_width_multiplier = (cone_angle * 0.5).tan().abs();
+    let segment_length = light.radius / SEGMENTS as f32;
+
+    for index in 0..SEGMENTS {
+        let progress = (index as f32 + 0.5) / SEGMENTS as f32;
+        let distance = light.radius * progress;
+        let center = [
+            light.position[0] + direction_vector[0] * distance,
+            light.position[1] + direction_vector[1] * distance,
+        ];
+        let beam_width = (distance * half_width_multiplier * 2.0).max(segment_length * 0.42);
+        let size = rotated_rect_bounds(segment_length * 0.96, beam_width, direction_vector);
+        let alpha = light_overlay_alpha(light.intensity, light.falloff, progress, 0.24);
+
+        instances.push(overlay_sprite_instance(
+            format!("preview.light.{}.cone-segment-{index}", light.id),
+            center,
+            size,
+            OverlayStyle {
+                color: light_overlay_color(light, alpha),
+                layer,
+                depth: 0.1 + index as f32 * 0.001,
+            },
+            0.0,
+        ));
+    }
+}
+
+fn push_occluder_overlay(
+    instances: &mut Vec<SpriteInstance>,
+    occluder: &PreviewLightOccluder,
+    layer: i32,
+) {
+    let color = [
+        0.02,
+        0.025,
+        0.035,
+        (0.2 + occluder.opacity * 0.38).clamp(0.0, 0.72),
+    ];
+
+    match occluder.shape {
+        PreviewLightOccluderShape::None => {}
+        PreviewLightOccluderShape::Rect {
+            center,
+            width,
+            height,
+        } => instances.push(overlay_sprite_instance(
+            format!("preview.light-occluder.{}", occluder.id),
+            [center[0], center[1]],
+            [width, height],
+            OverlayStyle {
+                color,
+                layer,
+                depth: 0.0,
+            },
+            0.0,
+        )),
+        PreviewLightOccluderShape::Circle { center, radius } => {
+            instances.push(overlay_sprite_instance(
+                format!("preview.light-occluder.{}", occluder.id),
+                [center[0], center[1]],
+                [radius * 2.0, radius * 2.0],
+                OverlayStyle {
+                    color,
+                    layer,
+                    depth: 0.0,
+                },
+                0.0,
+            ));
+        }
+    }
+}
+
+fn push_probe_overlay(instances: &mut Vec<SpriteInstance>, probe: &PreviewLightProbe, layer: i32) {
+    let level = probe.total_level.clamp(0.0, 1.0);
+
+    instances.push(overlay_sprite_instance(
+        format!("preview.light-probe.{}", probe.id),
+        [probe.position[0], probe.position[1]],
+        [0.05, 0.05],
+        OverlayStyle {
+            color: [1.0 - level, level, 0.2, 0.86],
+            layer,
+            depth: 0.0,
+        },
+        0.0,
+    ));
+}
+
+fn rotated_rect_bounds(length: f32, width: f32, direction_vector: [f32; 2]) -> [f32; 2] {
+    let abs_x = direction_vector[0].abs();
+    let abs_y = direction_vector[1].abs();
+
+    [
+        (length * abs_x + width * abs_y).max(0.01),
+        (length * abs_y + width * abs_x).max(0.01),
+    ]
+}
+
+fn light_overlay_color(light: &PreviewLight, alpha: f32) -> [f32; 4] {
+    [
+        light.color[0],
+        light.color[1],
+        light.color[2],
+        alpha.clamp(0.0, 1.0),
+    ]
+}
+
+fn light_overlay_alpha(
+    intensity: f32,
+    falloff: PreviewLightFalloff,
+    normalized_distance: f32,
+    base_alpha: f32,
+) -> f32 {
+    let strength = preview_falloff_strength(falloff, normalized_distance.clamp(0.0, 1.0));
+    (base_alpha * intensity.max(0.0) * strength).clamp(0.02, 0.46)
+}
+
+fn preview_falloff_strength(falloff: PreviewLightFalloff, normalized_distance: f32) -> f32 {
+    let remaining = 1.0 - normalized_distance;
+
+    match falloff {
+        PreviewLightFalloff::Linear => remaining,
+        PreviewLightFalloff::Smooth => remaining * remaining * (3.0 - 2.0 * remaining),
+        PreviewLightFalloff::InverseSquared => {
+            let inverse = 1.0 / (1.0 + normalized_distance * normalized_distance * 8.0);
+            remaining * inverse
+        }
+    }
+}
+
 fn axis_aligned_line_rect(
     id: &str,
     start: [f32; 2],
@@ -1969,6 +2557,18 @@ fn validate_thickness(id: &str, thickness: f32) -> Result<(), OverlayPrimitiveVa
     }
 
     Ok(())
+}
+
+fn is_finite_point3(point: [f32; 3]) -> bool {
+    point.iter().all(|value| value.is_finite())
+}
+
+fn is_unit_rgb(color: [f32; 3]) -> bool {
+    color.iter().all(|value| is_unit_level(*value))
+}
+
+fn is_unit_level(value: f32) -> bool {
+    value.is_finite() && (0.0..=1.0).contains(&value)
 }
 
 pub fn default_preview_scene() -> PreviewScene {
@@ -2093,8 +2693,11 @@ mod tests {
             snapshot.scene_batch.instances.len(),
             scene.grid.columns as usize * scene.grid.rows as usize + 1
         );
+        assert_eq!(snapshot.lighting.lights.len(), 2);
         assert!(json.contains("sceneBatch"));
         assert!(json.contains("editorOverlayBatch"));
+        assert!(json.contains("lighting"));
+        assert!(json.contains("light.street-lamp"));
     }
 
     #[test]
@@ -2119,6 +2722,101 @@ mod tests {
             Err(PreviewSnapshotValidationError::InvalidScene(
                 PreviewSceneValidationError::InvalidMotionPath
             ))
+        ));
+    }
+
+    #[test]
+    fn preview_snapshot_defaults_missing_lighting_for_legacy_transfer() {
+        let mut value = serde_json::to_value(preview_snapshot(&default_preview_scene(), 0.0))
+            .expect("snapshot should serialize");
+        value
+            .as_object_mut()
+            .expect("snapshot should be an object")
+            .remove("lighting");
+
+        let loaded: PreviewSnapshot =
+            serde_json::from_value(value).expect("legacy snapshot should deserialize");
+
+        assert_eq!(loaded.lighting, PreviewLighting::default());
+        loaded
+            .validate()
+            .expect("legacy snapshot should validate with default lighting");
+    }
+
+    #[test]
+    fn preview_lighting_validates_point_cone_occluders_and_probes() {
+        let lighting = sample_preview_lighting();
+
+        lighting
+            .validate()
+            .expect("sample lighting should validate");
+        assert_eq!(lighting.enabled_light_count(), 2);
+        assert!(lighting
+            .lights
+            .iter()
+            .any(|light| light.kind == PreviewLightKind::Cone));
+    }
+
+    #[test]
+    fn preview_lighting_overlay_batch_draws_lights_occluders_and_probes() {
+        let lighting = sample_preview_lighting();
+        let batch = preview_lighting_overlay_batch(&lighting);
+
+        batch
+            .validate()
+            .expect("lighting overlay batch should validate");
+        assert_eq!(batch.id, "preview.lighting-overlay");
+        assert_eq!(batch.instances.len(), 13);
+        assert!(batch
+            .instances
+            .iter()
+            .any(|instance| instance.id == "preview.light.light.street-lamp.point-ring-0"));
+        assert!(batch
+            .instances
+            .iter()
+            .any(|instance| instance.id == "preview.light.light.player-flashlight.cone-segment-4"));
+        assert!(batch
+            .instances
+            .iter()
+            .any(|instance| instance.id == "preview.light-occluder.occluder.stone-wall"));
+
+        let sorted = batch.sorted_instances();
+        assert!(sorted
+            .first()
+            .expect("first light")
+            .id
+            .contains("preview.light."));
+        assert!(sorted
+            .last()
+            .expect("last probe")
+            .id
+            .contains("preview.light-probe."));
+
+        let cone_start = batch
+            .instances
+            .iter()
+            .find(|instance| instance.id.ends_with("cone-segment-0"))
+            .expect("first cone segment");
+        let cone_end = batch
+            .instances
+            .iter()
+            .find(|instance| instance.id.ends_with("cone-segment-4"))
+            .expect("last cone segment");
+
+        assert!(cone_end.position[0] > cone_start.position[0]);
+        assert!(cone_end.size[1] > cone_start.size[1]);
+    }
+
+    #[test]
+    fn preview_snapshot_rejects_invalid_lighting() {
+        let mut snapshot = preview_snapshot(&default_preview_scene(), 0.0);
+        snapshot.lighting.lights[1].cone_angle_degrees = Some(0.0);
+
+        assert!(matches!(
+            snapshot.validate(),
+            Err(PreviewSnapshotValidationError::InvalidLighting(
+                PreviewLightingValidationError::InvalidLightConeAngle { id }
+            )) if id == "light.player-flashlight"
         ));
     }
 

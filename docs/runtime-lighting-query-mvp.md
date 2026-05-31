@@ -58,6 +58,10 @@ JSON fixtures:
 
 ## Follow-Up
 
-Renderer integration should consume the same resolved light metadata, then decide whether the native preview uses a CPU-side debug overlay, a light mask pass, or a GPU fragment shader path.
+Renderer integration consumes the same resolved light metadata through
+`PreviewSnapshot.lighting`. The current native preview path is documented in
+[renderer-lighting-preview-mvp.md](renderer-lighting-preview-mvp.md): it uses a
+CPU-side debug overlay first, with the payload shaped for a later light mask or
+GPU fragment shader pass.
 
 - #192: Wire lighting query data into native renderer preview.

@@ -15,7 +15,8 @@ launching `tiles-native-preview`.
 - Desktop launches the native preview with `--snapshot <path>`.
 - Native preview loads and validates the snapshot before opening the window.
 - The snapshot contains the preview scene, camera, deterministic scene sprite
-  batch, and deterministic editor overlay sprite batch.
+  batch, deterministic editor overlay sprite batch, and renderer-facing lighting
+  payload.
 
 This keeps the first bridge inspectable, portable, and compatible with the
 current development binary lookup. It also leaves room to replace the file write
@@ -30,12 +31,15 @@ with IPC later without changing the renderer-side snapshot schema.
   color, and a positive motion loop duration.
 - `camera` must pass `Camera2d::validate`.
 - `sceneBatch` and `editorOverlayBatch` must pass `SpriteBatch::validate`.
+- `lighting` must pass `PreviewLighting::validate`; older snapshots without the
+  field default to no lighting.
 
 Native preview uses the snapshot scene and camera as its launch state. For V0,
 the desktop maps the editor scene into the simple renderer preview scene and
 tags `source` with the editor scene id. The current renderer still regenerates
-animated batches per frame from the loaded scene, while the serialized batches
-prove a deterministic one-frame update path.
+animated scene and editor overlay batches per frame from the loaded scene. The
+lighting payload is consumed directly by the native lighting debug overlay pass;
+the serialized batches prove a deterministic one-frame update path.
 
 ## Failure Behavior
 
