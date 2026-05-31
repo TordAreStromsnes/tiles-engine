@@ -500,6 +500,20 @@ h1 {
   white-space: normal;
 }
 
+.history-shell {
+  max-width: 1040px;
+  width: min(100%, 1040px);
+}
+
+.history-entry-row {
+  grid-template-columns: 44px minmax(0, 1fr) minmax(80px, auto);
+}
+
+.history-entry-row .asset-library-row-main small {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .asset-license-pill {
   display: inline-grid;
   min-width: 86px;
@@ -1052,6 +1066,12 @@ dd {
   margin-top: 18px;
 }
 
+.history-inspector {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+
 .asset-import-inspector {
   display: grid;
   gap: 14px;
@@ -1240,6 +1260,31 @@ dd {
 }
 
 .save-details dd {
+  overflow-wrap: anywhere;
+}
+
+.history-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.history-details {
+  gap: 12px;
+  margin-top: 2px;
+}
+
+.history-details dd {
+  overflow-wrap: anywhere;
+}
+
+.history-file-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.history-file-list li {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 

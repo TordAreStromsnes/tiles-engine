@@ -529,6 +529,35 @@ type ProjectTemplateCreateResult = {
   historyPath?: string | null;
 };
 
+type ProjectHistoryEntrySummary = {
+  id: string;
+  createdAtUtc: string;
+  summary: string;
+  actionKind: string;
+  storageKind: string;
+  storageStatus: string;
+  changedFileCount: number;
+  affectedFiles: string[];
+  restoreAvailable: boolean;
+  invalidReason?: string | null;
+};
+
+type ProjectHistoryListResult = {
+  ok: boolean;
+  message: string;
+  projectRoot: string;
+  historyPath?: string | null;
+  entries: ProjectHistoryEntrySummary[];
+};
+
+type ProjectHistoryRestoreResult = {
+  ok: boolean;
+  message: string;
+  entryId: string;
+  recoveryRoot?: string | null;
+  restoredFileCount: number;
+};
+
 const fallbackStatus: EngineStatus = {
   engineName: "Tiles Engine",
   stack: {
@@ -546,7 +575,17 @@ const fallbackStatus: EngineStatus = {
   nextSpike: "Project format V0",
 };
 
-const panels = ["Project", "Assets", "Animation", "Maps", "Scene", "Menus", "Saves", "Systems"] as const;
+const panels = [
+  "Project",
+  "Assets",
+  "Animation",
+  "Maps",
+  "Scene",
+  "Menus",
+  "Saves",
+  "History",
+  "Systems",
+] as const;
 type ShellState = "checking" | "desktop" | "web" | "bridge-error";
 type PreviewLaunchState = "idle" | "launching" | "launched" | "error";
 type SaveWorkflowState =
@@ -562,6 +601,7 @@ type SaveWorkflowState =
   | "reset"
   | "error";
 type ProjectTemplateWorkflowState = "idle" | "creating" | "created" | "error";
+type ProjectHistoryWorkflowState = "idle" | "refreshing" | "restoring" | "restored" | "error";
 
 const emptyRuntimeSafetyBudgetUsage: RuntimeSafetyBudgetUsage = {
   textureDimensionPx: 0,
@@ -1031,6 +1071,22 @@ const fallbackProjectTemplateResult: ProjectTemplateCreateResult = {
   historyPath: null,
 };
 
+const fallbackProjectHistoryResult: ProjectHistoryListResult = {
+  ok: false,
+  message: "Open a local project before inspecting project history.",
+  projectRoot: "",
+  historyPath: null,
+  entries: [],
+};
+
+const fallbackProjectHistoryRestoreResult: ProjectHistoryRestoreResult = {
+  ok: false,
+  message: "No project history entry restored yet.",
+  entryId: "",
+  recoveryRoot: null,
+  restoredFileCount: 0,
+};
+
 const fallbackAssetLibraryAssets: AssetRegistryEntry[] = [
   {
     id: "sprite.hero",
@@ -1092,6 +1148,13 @@ export function App() {
     useState<ProjectTemplateCreateResult>(fallbackProjectTemplateResult);
   const [projectTemplateWorkflowState, setProjectTemplateWorkflowState] =
     useState<ProjectTemplateWorkflowState>("idle");
+  const [projectHistoryResult, setProjectHistoryResult] =
+    useState<ProjectHistoryListResult>(fallbackProjectHistoryResult);
+  const [selectedProjectHistoryEntryId, setSelectedProjectHistoryEntryId] = useState("");
+  const [projectHistoryWorkflowState, setProjectHistoryWorkflowState] =
+    useState<ProjectHistoryWorkflowState>("idle");
+  const [projectHistoryRestoreResult, setProjectHistoryRestoreResult] =
+    useState<ProjectHistoryRestoreResult>(fallbackProjectHistoryRestoreResult);
   const [scene, setScene] = useState<SceneDocument>(fallbackScene);
   const [selectedEntityId, setSelectedEntityId] = useState(fallbackScene.entities[0].id);
   const [sceneValidation, setSceneValidation] = useState<SceneValidation>(fallbackSceneValidation);
@@ -1462,6 +1525,146 @@ export function App() {
     [assetLibraryAssets, selectedAssetId],
   );
 
+  const activeProjectRoot = useMemo(() => {
+    if (projectTemplateResult.ok && projectTemplateResult.projectRoot.trim()) {
+      return projectTemplateResult.projectRoot;
+    }
+
+    return spriteImportRequest.projectRoot.trim() || projectTemplateRequest.projectRoot.trim();
+  }, [projectTemplateRequest.projectRoot, projectTemplateResult, spriteImportRequest.projectRoot]);
+
+  const selectedProjectHistoryEntry = useMemo(
+    () =>
+      projectHistoryResult.entries.find((entry) => entry.id === selectedProjectHistoryEntryId) ??
+      projectHistoryResult.entries[0],
+    [projectHistoryResult.entries, selectedProjectHistoryEntryId],
+  );
+
+  useEffect(() => {
+    if (projectHistoryResult.entries.length === 0) {
+      setSelectedProjectHistoryEntryId("");
+      return;
+    }
+
+    if (!projectHistoryResult.entries.some((entry) => entry.id === selectedProjectHistoryEntryId)) {
+      setSelectedProjectHistoryEntryId(projectHistoryResult.entries[0].id);
+    }
+  }, [projectHistoryResult.entries, selectedProjectHistoryEntryId]);
+
+  const refreshProjectHistory = useCallback(
+    (projectRootOverride?: string) => {
+      const projectRoot = (projectRootOverride ?? activeProjectRoot).trim();
+
+      if (!projectRoot) {
+        setProjectHistoryWorkflowState("error");
+        setProjectHistoryResult({
+          ...fallbackProjectHistoryResult,
+          message: "Project root is required before inspecting history.",
+        });
+        return;
+      }
+
+      if (shellState !== "desktop") {
+        setProjectHistoryWorkflowState("error");
+        setProjectHistoryResult({
+          ...fallbackProjectHistoryResult,
+          message: "Open the Tauri desktop shell before inspecting project history.",
+          projectRoot,
+        });
+        return;
+      }
+
+      setProjectHistoryWorkflowState("refreshing");
+      setProjectHistoryResult((currentResult) => ({
+        ...currentResult,
+        projectRoot,
+        message: "Loading project history...",
+      }));
+
+      invoke<ProjectHistoryListResult>("list_project_history", {
+        request: { projectRoot },
+      })
+        .then((response) => {
+          setProjectHistoryResult(response);
+          setSelectedProjectHistoryEntryId(response.entries[0]?.id ?? "");
+          setProjectHistoryWorkflowState(response.ok ? "idle" : "error");
+        })
+        .catch((error) => {
+          setProjectHistoryWorkflowState("error");
+          setProjectHistoryResult({
+            ...fallbackProjectHistoryResult,
+            message: String(error),
+            projectRoot,
+          });
+        });
+    },
+    [activeProjectRoot, shellState],
+  );
+
+  const restoreSelectedProjectHistoryEntry = () => {
+    if (!selectedProjectHistoryEntry) {
+      setProjectHistoryWorkflowState("error");
+      setProjectHistoryRestoreResult({
+        ...fallbackProjectHistoryRestoreResult,
+        message: "No project history entry is selected.",
+      });
+      return;
+    }
+
+    if (!selectedProjectHistoryEntry.restoreAvailable) {
+      setProjectHistoryWorkflowState("error");
+      setProjectHistoryRestoreResult({
+        ...fallbackProjectHistoryRestoreResult,
+        entryId: selectedProjectHistoryEntry.id,
+        message: selectedProjectHistoryEntry.invalidReason ?? "Selected entry cannot be restored as a copy.",
+      });
+      return;
+    }
+
+    if (shellState !== "desktop") {
+      setProjectHistoryWorkflowState("error");
+      setProjectHistoryRestoreResult({
+        ...fallbackProjectHistoryRestoreResult,
+        entryId: selectedProjectHistoryEntry.id,
+        message: "Open the Tauri desktop shell before restoring project history.",
+      });
+      return;
+    }
+
+    setProjectHistoryWorkflowState("restoring");
+    setProjectHistoryRestoreResult({
+      ...fallbackProjectHistoryRestoreResult,
+      entryId: selectedProjectHistoryEntry.id,
+      message: "Creating recovery copy...",
+    });
+
+    invoke<ProjectHistoryRestoreResult>("restore_project_history_entry", {
+      request: {
+        projectRoot: activeProjectRoot,
+        entryId: selectedProjectHistoryEntry.id,
+        recoveryRoot: null,
+      },
+    })
+      .then((response) => {
+        setProjectHistoryRestoreResult(response);
+        setProjectHistoryWorkflowState(response.ok ? "restored" : "error");
+      })
+      .catch((error) => {
+        setProjectHistoryWorkflowState("error");
+        setProjectHistoryRestoreResult({
+          ...fallbackProjectHistoryRestoreResult,
+          entryId: selectedProjectHistoryEntry.id,
+          message: String(error),
+        });
+      });
+  };
+
+  useEffect(() => {
+    if (activePanel === "History" && shellState === "desktop") {
+      refreshProjectHistory();
+    }
+  }, [activePanel, refreshProjectHistory, shellState]);
+
   const updateSelectedEntity = (changes: Partial<SceneEntity>) => {
     if (!selectedEntity) return;
 
@@ -1698,6 +1901,8 @@ export function App() {
             ...currentRequest,
             projectRoot: response.projectRoot,
           }));
+          setProjectHistoryRestoreResult(fallbackProjectHistoryRestoreResult);
+          refreshProjectHistory(response.projectRoot);
         }
       })
       .catch((error) => {
@@ -1733,6 +1938,7 @@ export function App() {
             upsertAssetRegistryEntry(currentAssets, importedEntry),
           );
           setSelectedAssetId(importedEntry.id);
+          refreshProjectHistory(spriteImportRequest.projectRoot);
         }
       })
       .catch((error) => {
@@ -1814,6 +2020,13 @@ export function App() {
               />
             ) : activePanel === "Saves" ? (
               <SaveSlotsViewport selectedSlotId={selectedSaveSlotId} slots={saveSlots.slots} />
+            ) : activePanel === "History" ? (
+              <ProjectHistoryViewport
+                entries={projectHistoryResult.entries}
+                result={projectHistoryResult}
+                selectedEntryId={selectedProjectHistoryEntry?.id}
+                onSelectEntry={setSelectedProjectHistoryEntryId}
+              />
             ) : activePanel === "Menus" ? (
               <MenuSettingsViewport
                 document={menuSettings}
@@ -1882,6 +2095,18 @@ export function App() {
                 onDelete={deleteSelectedSlot}
                 onResetAll={resetAllSaveSlots}
                 onSelectSlot={setSelectedSaveSlotId}
+              />
+            ) : activePanel === "History" ? (
+              <ProjectHistoryInspector
+                activeProjectRoot={activeProjectRoot}
+                entry={selectedProjectHistoryEntry}
+                result={projectHistoryResult}
+                restoreResult={projectHistoryRestoreResult}
+                shellState={shellState}
+                state={projectHistoryWorkflowState}
+                onRefresh={() => refreshProjectHistory()}
+                onRestore={restoreSelectedProjectHistoryEntry}
+                onSelectEntry={setSelectedProjectHistoryEntryId}
               />
             ) : activePanel === "Menus" && selectedMenu && selectedSettingsGroup ? (
               <MenuSettingsInspector
@@ -1964,6 +2189,96 @@ function SaveSlotsViewport({ slots, selectedSlotId }: SaveSlotsViewportProps) {
           <small>{slot.exists ? slot.activeMapId ?? slot.invalidReason : "No save data"}</small>
         </div>
       ))}
+    </div>
+  );
+}
+
+type ProjectHistoryViewportProps = {
+  entries: ProjectHistoryEntrySummary[];
+  result: ProjectHistoryListResult;
+  selectedEntryId?: string;
+  onSelectEntry: (entryId: string) => void;
+};
+
+function ProjectHistoryViewport({
+  entries,
+  result,
+  selectedEntryId,
+  onSelectEntry,
+}: ProjectHistoryViewportProps) {
+  return (
+    <div className="asset-library-canvas" aria-label="Project history browser">
+      <div className="asset-library-shell history-shell">
+        <div className="asset-library-toolbar">
+          <div className="project-template-heading">
+            <span>Project history</span>
+            <strong>{result.projectRoot || "No project loaded"}</strong>
+          </div>
+          <div className="asset-library-count">
+            <strong>{entries.length}</strong>
+            <span>{entries.length === 1 ? "entry" : "entries"}</span>
+          </div>
+        </div>
+
+        <div className="asset-library-groups" aria-label="Local project history entries">
+          <section className="asset-library-group">
+            <div className="asset-library-group-heading">
+              <strong>Entries</strong>
+              <span>{entries.length}</span>
+            </div>
+            <div className="asset-library-list">
+              {entries.length === 0 ? (
+                <div className="asset-library-empty">
+                  <strong>No entries</strong>
+                  <span>{result.message}</span>
+                </div>
+              ) : (
+                entries.map((entry) => (
+                  <button
+                    className={
+                      entry.id === selectedEntryId
+                        ? "asset-library-row history-entry-row asset-library-row-active"
+                        : "asset-library-row history-entry-row"
+                    }
+                    key={entry.id}
+                    onClick={() => onSelectEntry(entry.id)}
+                    type="button"
+                  >
+                    <span className="asset-thumbnail-placeholder" aria-hidden="true">
+                      {entry.restoreAvailable ? "CP" : "DL"}
+                    </span>
+                    <span className="asset-library-row-main">
+                      <strong>{entry.summary}</strong>
+                      <span>{entry.createdAtUtc}</span>
+                      <small>{entry.affectedFiles.slice(0, 3).join(", ") || entry.id}</small>
+                    </span>
+                    <span
+                      className={
+                        entry.restoreAvailable
+                          ? "asset-license-pill asset-license-complete"
+                          : "asset-license-pill asset-license-unknown"
+                      }
+                    >
+                      {entry.restoreAvailable ? "Copy" : historyStorageLabel(entry.storageKind)}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+
+        <div
+          className={
+            result.ok
+              ? "asset-library-import-status"
+              : "asset-library-import-status asset-library-import-status-error"
+          }
+        >
+          <strong>{result.ok ? "History loaded" : "History status"}</strong>
+          <span>{result.message}</span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -2740,6 +3055,132 @@ function SaveLoadInspector({
             <dd>{selectedSlot.invalidReason}</dd>
           </div>
         ) : null}
+      </dl>
+    </div>
+  );
+}
+
+type ProjectHistoryInspectorProps = {
+  activeProjectRoot: string;
+  entry?: ProjectHistoryEntrySummary;
+  result: ProjectHistoryListResult;
+  restoreResult: ProjectHistoryRestoreResult;
+  shellState: ShellState;
+  state: ProjectHistoryWorkflowState;
+  onSelectEntry: (entryId: string) => void;
+  onRefresh: () => void;
+  onRestore: () => void;
+};
+
+function ProjectHistoryInspector({
+  activeProjectRoot,
+  entry,
+  result,
+  restoreResult,
+  shellState,
+  state,
+  onSelectEntry,
+  onRefresh,
+  onRestore,
+}: ProjectHistoryInspectorProps) {
+  const busy = state === "refreshing" || state === "restoring";
+  const canRestore = shellState === "desktop" && Boolean(entry?.restoreAvailable) && !busy;
+
+  return (
+    <div className="history-inspector">
+      <div className={result.ok && state !== "error" ? "validation validation-valid" : "validation validation-error"}>
+        <strong>{projectHistoryStatusLabel(state)}</strong>
+        <span>{result.message}</span>
+      </div>
+
+      <label className="field">
+        <span>Project root</span>
+        <input value={activeProjectRoot} disabled />
+      </label>
+
+      <label className="field">
+        <span>Entry</span>
+        <select
+          disabled={result.entries.length === 0}
+          value={entry?.id ?? ""}
+          onChange={(event) => onSelectEntry(event.target.value)}
+        >
+          {result.entries.length === 0 ? (
+            <option value="">No entries</option>
+          ) : (
+            result.entries.map((historyEntry) => (
+              <option key={historyEntry.id} value={historyEntry.id}>
+                {historyEntry.summary}
+              </option>
+            ))
+          )}
+        </select>
+      </label>
+
+      <div className="save-actions history-actions">
+        <button disabled={busy || shellState !== "desktop"} onClick={onRefresh} type="button">
+          {state === "refreshing" ? "Refreshing..." : "Refresh"}
+        </button>
+        <button disabled={!canRestore} onClick={onRestore} type="button">
+          {state === "restoring" ? "Restoring..." : "Restore Copy"}
+        </button>
+      </div>
+
+      {entry ? (
+        <dl className="history-details">
+          <div>
+            <dt>Created</dt>
+            <dd>{entry.createdAtUtc}</dd>
+          </div>
+          <div>
+            <dt>Action</dt>
+            <dd>{historyEntryActionLabel(entry.actionKind)}</dd>
+          </div>
+          <div>
+            <dt>Storage</dt>
+            <dd>
+              {historyStorageLabel(entry.storageKind)} / {entry.storageStatus}
+            </dd>
+          </div>
+          <div>
+            <dt>Changed files</dt>
+            <dd>{entry.changedFileCount}</dd>
+          </div>
+          {entry.invalidReason ? (
+            <div>
+              <dt>Restore state</dt>
+              <dd>{entry.invalidReason}</dd>
+            </div>
+          ) : null}
+          <div>
+            <dt>Files</dt>
+            <dd>
+              <ul className="history-file-list">
+                {entry.affectedFiles.slice(0, 8).map((file) => (
+                  <li key={file}>{file}</li>
+                ))}
+                {entry.affectedFiles.length > 8 ? (
+                  <li>{entry.affectedFiles.length - 8} more</li>
+                ) : null}
+              </ul>
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+
+      <dl className="history-details">
+        <div>
+          <dt>History file</dt>
+          <dd>{result.historyPath ?? "-"}</dd>
+        </div>
+        <div>
+          <dt>Recovery copy</dt>
+          <dd>{restoreResult.recoveryRoot ?? restoreResult.message}</dd>
+        </div>
+        <div>
+          <dt>Restored files</dt>
+          <dd>{restoreResult.restoredFileCount}</dd>
+        </div>
       </dl>
     </div>
   );
@@ -3946,6 +4387,53 @@ function saveStatusLabel(state: SaveWorkflowState) {
       return "Save workflow error";
     case "idle":
       return "Save workflow";
+  }
+}
+
+function projectHistoryStatusLabel(state: ProjectHistoryWorkflowState) {
+  switch (state) {
+    case "refreshing":
+      return "Refreshing history";
+    case "restoring":
+      return "Restoring copy";
+    case "restored":
+      return "Recovery copy ready";
+    case "error":
+      return "History workflow error";
+    case "idle":
+      return "Project history";
+  }
+}
+
+function historyEntryActionLabel(actionKind: string) {
+  switch (actionKind) {
+    case "projectCreated":
+      return "Project created";
+    case "import":
+      return "Import";
+    case "mapEdit":
+      return "Map edit";
+    case "assetEdit":
+      return "Asset edit";
+    case "settingsEdit":
+      return "Settings edit";
+    case "checkpoint":
+      return "Checkpoint";
+    default:
+      return actionKind || "Unknown";
+  }
+}
+
+function historyStorageLabel(storageKind: string) {
+  switch (storageKind) {
+    case "fullSnapshot":
+      return "Snapshot";
+    case "changedFiles":
+      return "Files";
+    case "delta":
+      return "Delta";
+    default:
+      return storageKind || "Unknown";
   }
 }
 
