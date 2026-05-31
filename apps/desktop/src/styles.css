@@ -1113,7 +1113,8 @@ dd {
 }
 
 .diagnostic-list,
-.guidance-list {
+.guidance-list,
+.domain-report-list {
   display: grid;
   gap: 8px;
   margin: 0;
@@ -1122,7 +1123,8 @@ dd {
 }
 
 .diagnostic,
-.guidance-list li {
+.guidance-list li,
+.domain-report-item {
   display: grid;
   gap: 3px;
   padding: 8px 0;
@@ -1130,12 +1132,14 @@ dd {
 }
 
 .diagnostic:first-child,
-.guidance-list li:first-child {
+.guidance-list li:first-child,
+.domain-report-item:first-child {
   border-top: 0;
 }
 
 .diagnostic strong,
-.guidance-list strong {
+.guidance-list strong,
+.domain-report-item strong {
   color: #18242e;
   font-size: 12px;
   font-weight: 900;
@@ -1143,14 +1147,29 @@ dd {
 }
 
 .diagnostic span,
-.guidance-list span {
+.guidance-list span,
+.domain-report-item span {
   color: #2d3b47;
 }
 
 .diagnostic small,
-.guidance-list small {
+.guidance-list small,
+.domain-report-item small {
   color: #657687;
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.domain-output-list {
+  display: grid;
+  gap: 3px;
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: #2d3b47;
+  font-size: 12px;
+}
+
+.domain-output-list li {
   overflow-wrap: anywhere;
 }
 

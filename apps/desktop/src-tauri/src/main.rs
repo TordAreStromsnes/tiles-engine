@@ -24,10 +24,14 @@ use tiles_core::{
     ProjectTemplateCreationRequest, ProjectTemplateMetadata, RuntimeSafetyBudgetUsage,
     RuntimeSavePlatform, RuntimeSaveSnapshot, RuntimeSaveStorageAdapter, SceneDocument,
     SpriteImageMetadata, SpriteRegistryFrame, SpriteRegistrySource, SpriteRegistrySourceType,
-    TerrainAutoTileRuleCatalog, TileMap, TilesProject, PROJECT_FORMAT_VERSION,
+    TerrainAutoTileRuleCatalog, TileMap, TilesProject, VariableValue, PROJECT_FORMAT_VERSION,
 };
 use tiles_core::{PixelRect, ASSETS_DIR, ASSET_REGISTRY_FILE, MANIFEST_FILE};
 use tiles_renderer::{default_preview_scene, preview_snapshot, PreviewSnapshot};
+use tiles_runtime::{
+    RuntimeDomainActionEvaluator, RuntimeDomainActionOutput, RuntimeDomainDiagnosticSeverity,
+    RuntimePreview,
+};
 
 const NATIVE_PREVIEW_SIDECAR_NAME: &str = "tiles-native-preview";
 const NATIVE_PREVIEW_SIDECAR_EXTERNAL_BIN: &str = "binaries/tiles-native-preview";
@@ -1979,7 +1983,66 @@ struct PreviewLaunch {
     snapshot_is_temporary: bool,
     cleaned_snapshot_count: usize,
     validation: PlaytestSnapshotValidationReport,
+    domain_report: PlaytestDomainReport,
     message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaytestDomainReport {
+    scenario_count: usize,
+    output_count: usize,
+    diagnostic_count: usize,
+    scenarios: Vec<PlaytestDomainScenario>,
+    runtime_requests: PlaytestRuntimeRequests,
+    layer_states: Vec<PlaytestLayerStateSummary>,
+    variables: Vec<PlaytestVariableSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaytestDomainScenario {
+    id: String,
+    event_id: String,
+    label: String,
+    outputs: Vec<String>,
+    diagnostics: Vec<PlaytestDomainDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaytestDomainDiagnostic {
+    severity: String,
+    code: String,
+    message: String,
+    event_id: Option<String>,
+    action_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaytestRuntimeRequests {
+    active_map_id: String,
+    dialogue_ids: Vec<String>,
+    particle_emitters: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaytestLayerStateSummary {
+    map_id: String,
+    layer_id: String,
+    visible: bool,
+    opacity: f32,
+    persistence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaytestVariableSummary {
+    scope: String,
+    variable_id: String,
+    value: String,
 }
 
 #[derive(Debug)]
@@ -2043,6 +2106,7 @@ fn launch_native_playtest(
             None,
             validation,
             "Native playtest blocked by scene validation diagnostics.",
+            failed_playtest_domain_report("sceneInvalid", error.to_string()),
         ));
     }
 
@@ -2102,11 +2166,13 @@ fn launch_native_preview_from_debug_binary(
 
     let snapshot = preview_snapshot_for_launch(scene_document);
     let validation = validate_playtest_snapshot_for_launch(&snapshot);
+    let domain_report = evaluate_playtest_domain_flow(scene_document);
     if !validation.launch_allowed {
         return Ok(blocked_preview_launch(
             Some(&snapshot),
             validation,
             "Native playtest blocked by snapshot validation diagnostics.",
+            domain_report,
         ));
     }
 
@@ -2138,6 +2204,7 @@ fn launch_native_preview_from_debug_binary(
         snapshot_is_temporary: true,
         cleaned_snapshot_count,
         validation,
+        domain_report,
         message: "Native playtest launched with a temporary scene snapshot.".to_string(),
     })
 }
@@ -2149,11 +2216,13 @@ fn launch_native_preview_from_sidecar(
 ) -> Result<PreviewLaunch, PreviewLaunchError> {
     let snapshot = preview_snapshot_for_launch(scene_document);
     let validation = validate_playtest_snapshot_for_launch(&snapshot);
+    let domain_report = evaluate_playtest_domain_flow(scene_document);
     if !validation.launch_allowed {
         return Ok(blocked_preview_launch(
             Some(&snapshot),
             validation,
             "Native playtest sidecar blocked by snapshot validation diagnostics.",
+            domain_report,
         ));
     }
 
@@ -2193,9 +2262,266 @@ fn launch_native_preview_from_sidecar(
         snapshot_is_temporary: true,
         cleaned_snapshot_count,
         validation,
+        domain_report,
         message: "Packaged native playtest sidecar launched with a temporary scene snapshot."
             .to_string(),
     })
+}
+
+fn evaluate_playtest_domain_flow(scene_document: &SceneDocument) -> PlaytestDomainReport {
+    let mut runtime = match RuntimePreview::new(
+        scene_document.clone(),
+        vec![
+            tiles_core::sample_village_map(),
+            tiles_core::sample_house_interior_map(),
+        ],
+    ) {
+        Ok(runtime) => runtime,
+        Err(error) => return failed_playtest_domain_report("runtimePreview", error.to_string()),
+    };
+    let mut evaluator = match RuntimeDomainActionEvaluator::sample() {
+        Ok(evaluator) => evaluator,
+        Err(error) => return failed_playtest_domain_report("domainEvaluator", error.to_string()),
+    };
+
+    let mut scenarios = Vec::new();
+
+    runtime.set_player_position(tiles_core::ScenePosition {
+        x: 8.0,
+        y: 6.0,
+        z: 1.0,
+    });
+    match runtime.activate_interaction() {
+        Some(interaction) => {
+            let evaluation = evaluator.evaluate_interaction(&mut runtime, &interaction);
+            scenarios.push(playtest_domain_scenario(
+                "guide-dialogue",
+                "Guide dialogue interaction",
+                &evaluation,
+            ));
+        }
+        None => scenarios.push(failed_playtest_domain_scenario(
+            "guide-dialogue",
+            "Guide dialogue interaction",
+            "event.guide.dialogue",
+            "Guide interaction did not activate near the player.",
+        )),
+    }
+
+    let door_evaluation = evaluator.evaluate_event_id(&mut runtime, "event.door.interact");
+    scenarios.push(playtest_domain_scenario(
+        "house-door",
+        "House door map switch",
+        &door_evaluation,
+    ));
+
+    let roof_evaluation = evaluator.evaluate_enter_area(&mut runtime, "area.house-roof");
+    scenarios.push(playtest_domain_scenario(
+        "roof-layer",
+        "Roof layer trigger area",
+        &roof_evaluation,
+    ));
+
+    let herb_evaluation = evaluator.evaluate_enter_area(&mut runtime, "area.herb.01");
+    scenarios.push(playtest_domain_scenario(
+        "herb-particle",
+        "Herb particle trigger area",
+        &herb_evaluation,
+    ));
+
+    let output_count = scenarios
+        .iter()
+        .map(|scenario| scenario.outputs.len())
+        .sum::<usize>();
+    let diagnostic_count = scenarios
+        .iter()
+        .map(|scenario| scenario.diagnostics.len())
+        .sum::<usize>();
+    let state = runtime.state();
+
+    PlaytestDomainReport {
+        scenario_count: scenarios.len(),
+        output_count,
+        diagnostic_count,
+        scenarios,
+        runtime_requests: PlaytestRuntimeRequests {
+            active_map_id: state.active_map_id.clone(),
+            dialogue_ids: state
+                .dialogue_requests
+                .iter()
+                .map(|request| request.dialogue_id.clone())
+                .collect(),
+            particle_emitters: state
+                .particle_requests
+                .iter()
+                .map(|request| request.emitter_id.clone())
+                .collect(),
+        },
+        layer_states: state
+            .layer_states
+            .iter()
+            .filter(|state| {
+                state.persistence != tiles_runtime::RuntimeLayerPersistenceMode::Session
+            })
+            .map(|state| PlaytestLayerStateSummary {
+                map_id: state.map_id.clone(),
+                layer_id: state.layer_id.clone(),
+                visible: state.visible,
+                opacity: state.opacity,
+                persistence: format!("{:?}", state.persistence),
+            })
+            .collect(),
+        variables: evaluator
+            .variables()
+            .into_iter()
+            .map(|variable| PlaytestVariableSummary {
+                scope: variable.scope.as_key(),
+                variable_id: variable.variable_id,
+                value: variable_value_label(&variable.value),
+            })
+            .collect(),
+    }
+}
+
+fn failed_playtest_domain_report(id: &str, message: String) -> PlaytestDomainReport {
+    PlaytestDomainReport {
+        scenario_count: 1,
+        output_count: 0,
+        diagnostic_count: 1,
+        scenarios: vec![failed_playtest_domain_scenario(
+            id,
+            "Runtime domain setup",
+            id,
+            &message,
+        )],
+        runtime_requests: PlaytestRuntimeRequests {
+            active_map_id: String::new(),
+            dialogue_ids: Vec::new(),
+            particle_emitters: Vec::new(),
+        },
+        layer_states: Vec::new(),
+        variables: Vec::new(),
+    }
+}
+
+fn playtest_domain_scenario(
+    id: &str,
+    label: &str,
+    evaluation: &tiles_runtime::RuntimeDomainEvaluation,
+) -> PlaytestDomainScenario {
+    PlaytestDomainScenario {
+        id: id.to_string(),
+        event_id: evaluation.event_id.clone(),
+        label: label.to_string(),
+        outputs: evaluation
+            .outputs
+            .iter()
+            .map(playtest_domain_output_label)
+            .collect(),
+        diagnostics: evaluation
+            .diagnostics
+            .iter()
+            .map(|diagnostic| PlaytestDomainDiagnostic {
+                severity: domain_diagnostic_severity_label(diagnostic.severity).to_string(),
+                code: diagnostic.code.clone(),
+                message: diagnostic.message.clone(),
+                event_id: diagnostic.event_id.clone(),
+                action_id: diagnostic.action_id.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn failed_playtest_domain_scenario(
+    id: &str,
+    label: &str,
+    event_id: &str,
+    message: &str,
+) -> PlaytestDomainScenario {
+    PlaytestDomainScenario {
+        id: id.to_string(),
+        event_id: event_id.to_string(),
+        label: label.to_string(),
+        outputs: Vec::new(),
+        diagnostics: vec![PlaytestDomainDiagnostic {
+            severity: "error".to_string(),
+            code: "domainEvaluationFailed".to_string(),
+            message: message.to_string(),
+            event_id: Some(event_id.to_string()),
+            action_id: None,
+        }],
+    }
+}
+
+fn playtest_domain_output_label(output: &RuntimeDomainActionOutput) -> String {
+    match output {
+        RuntimeDomainActionOutput::ShowDialogue {
+            action_id,
+            dialogue_id,
+        } => format!("dialogue {action_id} -> {dialogue_id}"),
+        RuntimeDomainActionOutput::SwitchMap(switch) => format!(
+            "switchMap {}: {} -> {} via {} ({})",
+            switch.action_id,
+            switch.from_map_id,
+            switch.to_map_id,
+            switch.spawn_id.as_deref().unwrap_or("no spawn"),
+            if switch.spawn_applied {
+                "spawn applied"
+            } else {
+                "spawn skipped"
+            }
+        ),
+        RuntimeDomainActionOutput::SetVariable {
+            action_id,
+            variable,
+            ..
+        } => format!(
+            "variable {action_id}: {}/{} = {}",
+            variable.scope.as_key(),
+            variable.variable_id,
+            variable_value_label(&variable.value)
+        ),
+        RuntimeDomainActionOutput::SetLayer { action_id, result } => format!(
+            "layer {action_id}: {}/{} visible={} opacity={:.2} persistence={:?}",
+            result.state.map_id,
+            result.state.layer_id,
+            result.state.visible,
+            result.state.opacity,
+            result.state.persistence
+        ),
+        RuntimeDomainActionOutput::SpawnParticle {
+            action_id,
+            emitter_id,
+            target_id,
+        } => format!(
+            "particle {action_id}: {emitter_id} -> {}",
+            target_id.as_deref().unwrap_or("no target")
+        ),
+        RuntimeDomainActionOutput::GiveItemPlaceholder {
+            action_id,
+            item_id,
+            quantity,
+        } => format!("giveItem {action_id}: {item_id} x{quantity}"),
+        RuntimeDomainActionOutput::Unsupported {
+            action_id,
+            action_kind,
+        } => format!("unsupported {action_id}: {action_kind}"),
+    }
+}
+
+fn domain_diagnostic_severity_label(severity: RuntimeDomainDiagnosticSeverity) -> &'static str {
+    match severity {
+        RuntimeDomainDiagnosticSeverity::Warning => "warning",
+        RuntimeDomainDiagnosticSeverity::Error => "error",
+    }
+}
+
+fn variable_value_label(value: &VariableValue) -> String {
+    match value {
+        VariableValue::Boolean { value } => value.to_string(),
+        VariableValue::Number { value } => value.to_string(),
+        VariableValue::Text { value } => value.clone(),
+    }
 }
 
 fn validate_playtest_snapshot_for_launch(
@@ -2229,6 +2555,7 @@ fn blocked_preview_launch(
     snapshot: Option<&PreviewSnapshot>,
     validation: PlaytestSnapshotValidationReport,
     message: impl Into<String>,
+    domain_report: PlaytestDomainReport,
 ) -> PreviewLaunch {
     PreviewLaunch {
         launched: false,
@@ -2242,6 +2569,7 @@ fn blocked_preview_launch(
         snapshot_is_temporary: false,
         cleaned_snapshot_count: 0,
         validation,
+        domain_report,
         message: message.into(),
     }
 }
@@ -3635,6 +3963,53 @@ mod tests {
         assert_eq!(snapshot.scene.grid.columns, scene.entities.len() as u32);
         assert!(json.contains("sceneBatch"));
         assert!(json.contains("editorOverlayBatch"));
+    }
+
+    #[test]
+    fn playtest_domain_report_exercises_dialogue_map_layer_and_particles() {
+        let scene = tiles_core::sample_village_scene();
+        let report = evaluate_playtest_domain_flow(&scene);
+        let outputs = report
+            .scenarios
+            .iter()
+            .flat_map(|scenario| scenario.outputs.iter())
+            .cloned()
+            .collect::<Vec<_>>();
+
+        assert_eq!(report.scenario_count, 4);
+        assert_eq!(report.diagnostic_count, 0);
+        assert!(outputs
+            .iter()
+            .any(|output| output.contains("dialogue.guide.intro")));
+        assert!(outputs
+            .iter()
+            .any(|output| output.contains("map.village -> map.house-interior")));
+        assert!(outputs
+            .iter()
+            .any(|output| output.contains("map.village/decor")));
+        assert!(outputs
+            .iter()
+            .any(|output| output.contains("effect.magic.sparkle")));
+        assert!(report
+            .runtime_requests
+            .dialogue_ids
+            .iter()
+            .any(|dialogue_id| dialogue_id == "dialogue.guide.intro"));
+        assert!(report
+            .runtime_requests
+            .particle_emitters
+            .iter()
+            .any(|emitter_id| emitter_id == "effect.magic.sparkle"));
+        assert!(report.layer_states.iter().any(|state| {
+            state.map_id == "map.village"
+                && state.layer_id == "decor"
+                && (state.opacity - 0.25).abs() < f32::EPSILON
+        }));
+        assert!(report.variables.iter().any(|variable| {
+            variable.scope == "player"
+                && variable.variable_id == "flag.metGuide"
+                && variable.value == "true"
+        }));
     }
 
     #[test]
