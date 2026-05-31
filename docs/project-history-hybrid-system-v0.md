@@ -68,6 +68,23 @@ Retention may prune old storage artifacts and mark entries as `pruned`, but it
 should not rewrite kept entries in place. Later implementation should compact by
 creating new snapshots and retiring older artifacts.
 
+## Initial Recording Slice
+
+Issue #162 adds the first local writer:
+
+- Project creation records one `projectCreated` full-snapshot entry.
+- Single sprite import records one `import` delta entry.
+- Batch sprite import records one grouped `import` delta entry, even when one
+  item in the batch fails after earlier items succeeded.
+- History paths are returned to the desktop editor result panels for manual
+  verification.
+
+This is the first coalescing rule: batch import is one meaningful action, not
+one action per successful PNG. Future high-frequency controls such as sliders,
+typing, brush drags, and timeline scrubbing should use the same grouping model:
+buffer tiny events in editor state and commit one history entry when the gesture
+or focused edit completes.
+
 ## Restore Behavior
 
 Restore implementation is follow-up work. The intended behavior is
