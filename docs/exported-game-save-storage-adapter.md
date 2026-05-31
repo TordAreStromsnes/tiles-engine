@@ -8,10 +8,14 @@ shared runtime save snapshot read/write helpers.
 
 ## Adapter Boundary
 
-`RuntimeSaveStorageAdapter` has two profiles:
+`RuntimeSaveStorageAdapter` has three profiles:
 
 - `DevelopmentEditor`: resolves below `target/tiles-saves/dev` for local editor
-  prototypes.
+  compatibility.
+- `Playtest`: resolves below the OS cache folder in
+  `Tiles Engine/playtest-saves/<project-id>` or
+  `tiles-engine/playtest-saves/<project-id>` so editor playtest saves stay
+  outside project files and separate per project.
 - `ExportedGame`: resolves below the platform user data directory using the
   export manifest project id and `saveNamespace`.
 
@@ -39,12 +43,13 @@ metadata exists.
 The shared helpers are:
 
 - `runtime_save_slot_path`
+- `list_runtime_save_slot_ids`
 - `write_runtime_save_snapshot`
 - `read_runtime_save_snapshot`
 
-They validate slot ids, serialize/deserialize `RuntimeSaveSnapshot`, and run
-snapshot validation. Slot ids currently allow ASCII letters, numbers, hyphen,
-and underscore.
+They validate slot ids, list JSON save slots, serialize/deserialize
+`RuntimeSaveSnapshot`, and run snapshot validation. Slot ids currently allow
+ASCII letters, numbers, hyphen, and underscore.
 
 ## Runner Integration
 

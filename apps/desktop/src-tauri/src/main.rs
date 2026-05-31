@@ -16,9 +16,10 @@ use tiles_core::{
     AssetLicenseStatus, AssetProvenance, AssetRegistry, AssetRegistryEntry, AutoTileBrushStroke,
     AutoTilePaintResult, GeneratedStarterAssetFile, MenuSettingsDocument,
     PlaytestSnapshotDiagnostic, PlaytestSnapshotValidationReport, ProjectTemplateCreationRequest,
-    ProjectTemplateMetadata, RuntimeSafetyBudgetUsage, RuntimeSaveSnapshot, SceneDocument,
-    SpriteImageMetadata, SpriteRegistryFrame, SpriteRegistrySource, SpriteRegistrySourceType,
-    TerrainAutoTileRuleCatalog, TileMap, TilesProject, PROJECT_FORMAT_VERSION,
+    ProjectTemplateMetadata, RuntimeSafetyBudgetUsage, RuntimeSavePlatform, RuntimeSaveSnapshot,
+    RuntimeSaveStorageAdapter, SceneDocument, SpriteImageMetadata, SpriteRegistryFrame,
+    SpriteRegistrySource, SpriteRegistrySourceType, TerrainAutoTileRuleCatalog, TileMap,
+    TilesProject, PROJECT_FORMAT_VERSION,
 };
 use tiles_core::{PixelRect, ASSETS_DIR, ASSET_REGISTRY_FILE, MANIFEST_FILE};
 use tiles_renderer::{default_preview_scene, preview_snapshot, PreviewSnapshot};
@@ -28,6 +29,7 @@ const NATIVE_PREVIEW_SIDECAR_EXTERNAL_BIN: &str = "binaries/tiles-native-preview
 const PLAYTEST_SNAPSHOT_FILE_NAME: &str = "preview-snapshot.json";
 const PLAYTEST_LAUNCH_MARKER_FILE_NAME: &str = "launch-ok.json";
 const PLAYTEST_SUCCESSFUL_SNAPSHOT_RETAIN_COUNT: usize = 5;
+const PLAYTEST_SAVE_PROJECT_ID: &str = "my-game";
 
 #[tauri::command]
 fn engine_status() -> tiles_core::EngineStatus {
@@ -1492,11 +1494,26 @@ fn cleanup_successful_playtest_snapshots(
     Ok(removed_count)
 }
 
-fn runtime_save_storage_path(workspace_root: &Path) -> PathBuf {
-    workspace_root
-        .join("target")
-        .join("tiles-saves")
-        .join("dev")
+fn runtime_save_storage_path(_workspace_root: &Path) -> PathBuf {
+    runtime_save_storage_path_for_project(PLAYTEST_SAVE_PROJECT_ID)
+}
+
+fn runtime_save_storage_path_for_project(project_id: &str) -> PathBuf {
+    RuntimeSaveStorageAdapter::playtest(project_id)
+        .map(|adapter| adapter.root().to_path_buf())
+        .unwrap_or_else(|_| {
+            tiles_core::playtest_save_directory_for_platform(
+                RuntimeSavePlatform::current(),
+                std::env::temp_dir(),
+                project_id,
+            )
+            .unwrap_or_else(|_| {
+                std::env::temp_dir()
+                    .join("tiles-engine")
+                    .join("playtest-saves")
+                    .join(project_id)
+            })
+        })
 }
 
 fn default_save_slot_ids() -> [&'static str; 3] {
@@ -1819,10 +1836,11 @@ mod tests {
     }
 
     #[test]
-    fn runtime_save_storage_path_targets_workspace_dev_saves() {
+    fn runtime_save_storage_path_targets_project_scoped_playtest_saves() {
         let path = runtime_save_storage_path(Path::new("repo"));
 
-        assert!(path.ends_with(Path::new("target").join("tiles-saves").join("dev")));
+        assert!(!path.starts_with(Path::new("repo")));
+        assert!(path.ends_with(Path::new("playtest-saves").join(PLAYTEST_SAVE_PROJECT_ID)));
     }
 
     #[test]
@@ -1876,6 +1894,37 @@ mod tests {
             loaded.slot.player_entity_id.as_deref(),
             Some("entity.player")
         );
+        assert_eq!(loaded.slot.active_map_id.as_deref(), Some("map.village"));
+    }
+
+    #[test]
+    fn playtest_runtime_save_storage_writes_outside_project_folder() {
+        let project_id = format!("save-storage-test-{}", std::process::id());
+        let cache_root = std::env::temp_dir().join(&project_id);
+        let adapter = RuntimeSaveStorageAdapter::playtest_for_platform(
+            RuntimeSavePlatform::Linux,
+            &cache_root,
+            &project_id,
+        )
+        .expect("playtest adapter should resolve");
+        let storage_path = adapter.root().to_path_buf();
+        let _ = fs::remove_dir_all(&cache_root);
+
+        let saved = save_runtime_snapshot_to(&storage_path, "slot-1")
+            .expect("playtest runtime snapshot should save");
+        let loaded = load_runtime_snapshot_from(&storage_path, "slot-1")
+            .expect("playtest runtime snapshot should load");
+        let _ = fs::remove_dir_all(&cache_root);
+
+        assert!(saved.ok);
+        assert!(loaded.ok);
+        assert!(storage_path.starts_with(&cache_root));
+        assert!(!storage_path.starts_with(Path::new("repo")));
+        assert!(storage_path.ends_with(
+            Path::new("tiles-engine")
+                .join("playtest-saves")
+                .join(project_id)
+        ));
         assert_eq!(loaded.slot.active_map_id.as_deref(), Some("map.village"));
     }
 

@@ -62,6 +62,7 @@ pub struct RuntimeSaveStorageAdapter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeSaveStorageProfile {
     DevelopmentEditor,
+    Playtest,
     ExportedGame,
 }
 
@@ -71,6 +72,24 @@ impl RuntimeSaveStorageAdapter {
             root: development_editor_save_directory(workspace_root.as_ref()),
             profile: RuntimeSaveStorageProfile::DevelopmentEditor,
         }
+    }
+
+    pub fn playtest(project_id: &str) -> Result<Self, RuntimeSaveStorageError> {
+        let platform = RuntimeSavePlatform::current();
+        let user_cache_root = current_user_cache_root(platform)?;
+
+        Self::playtest_for_platform(platform, user_cache_root, project_id)
+    }
+
+    pub fn playtest_for_platform(
+        platform: RuntimeSavePlatform,
+        user_cache_root: impl AsRef<Path>,
+        project_id: &str,
+    ) -> Result<Self, RuntimeSaveStorageError> {
+        Ok(Self {
+            root: playtest_save_directory_for_platform(platform, user_cache_root, project_id)?,
+            profile: RuntimeSaveStorageProfile::Playtest,
+        })
     }
 
     pub fn exported_game(
@@ -119,6 +138,10 @@ impl RuntimeSaveStorageAdapter {
     ) -> Result<RuntimeSaveSnapshot, RuntimeSaveStorageError> {
         read_runtime_save_snapshot(&self.root, slot_id)
     }
+
+    pub fn list_slot_ids(&self) -> Result<Vec<String>, RuntimeSaveStorageError> {
+        list_runtime_save_slot_ids(&self.root)
+    }
 }
 
 #[derive(Debug)]
@@ -131,10 +154,18 @@ pub enum RuntimeSaveStorageError {
         platform: RuntimeSavePlatform,
         reason: String,
     },
+    UserCacheRootUnavailable {
+        platform: RuntimeSavePlatform,
+        reason: String,
+    },
     SlotIdInvalid {
         slot_id: String,
     },
     DirectoryCreate {
+        path: PathBuf,
+        reason: String,
+    },
+    DirectoryRead {
         path: PathBuf,
         reason: String,
     },
@@ -167,6 +198,10 @@ impl fmt::Display for RuntimeSaveStorageError {
                 formatter,
                 "could not resolve user data root for {platform:?}: {reason}"
             ),
+            Self::UserCacheRootUnavailable { platform, reason } => write!(
+                formatter,
+                "could not resolve user cache root for {platform:?}: {reason}"
+            ),
             Self::SlotIdInvalid { slot_id } => write!(
                 formatter,
                 "save slot `{slot_id}` is invalid. Use letters, numbers, hyphen, or underscore."
@@ -174,6 +209,11 @@ impl fmt::Display for RuntimeSaveStorageError {
             Self::DirectoryCreate { path, reason } => write!(
                 formatter,
                 "failed to create runtime save directory {}: {reason}",
+                path.display()
+            ),
+            Self::DirectoryRead { path, reason } => write!(
+                formatter,
+                "failed to read runtime save directory {}: {reason}",
                 path.display()
             ),
             Self::SnapshotRead { path, reason } => {
@@ -209,6 +249,24 @@ pub fn development_editor_save_directory(workspace_root: &Path) -> PathBuf {
         .join("target")
         .join("tiles-saves")
         .join("dev")
+}
+
+pub fn playtest_save_directory_for_platform(
+    platform: RuntimeSavePlatform,
+    user_cache_root: impl AsRef<Path>,
+    project_id: &str,
+) -> Result<PathBuf, RuntimeSaveStorageError> {
+    validate_path_segment("projectId", project_id)?;
+
+    let user_cache_root = user_cache_root.as_ref();
+    let app_root = match platform {
+        RuntimeSavePlatform::Windows | RuntimeSavePlatform::MacOs => {
+            user_cache_root.join("Tiles Engine")
+        }
+        RuntimeSavePlatform::Linux => user_cache_root.join("tiles-engine"),
+    };
+
+    Ok(app_root.join("playtest-saves").join(project_id))
 }
 
 pub fn exported_game_save_directory(
@@ -247,6 +305,7 @@ pub fn runtime_save_slot_path(
     let trimmed_slot_id = slot_id.trim();
 
     if trimmed_slot_id.is_empty()
+        || trimmed_slot_id != slot_id
         || !trimmed_slot_id
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
@@ -324,6 +383,41 @@ pub fn read_runtime_save_snapshot(
     Ok(snapshot)
 }
 
+pub fn list_runtime_save_slot_ids(
+    storage_root: impl AsRef<Path>,
+) -> Result<Vec<String>, RuntimeSaveStorageError> {
+    let storage_root = storage_root.as_ref();
+    if !storage_root.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut slot_ids = Vec::new();
+    for entry in
+        fs::read_dir(storage_root).map_err(|error| RuntimeSaveStorageError::DirectoryRead {
+            path: storage_root.to_path_buf(),
+            reason: error.to_string(),
+        })?
+    {
+        let entry = entry.map_err(|error| RuntimeSaveStorageError::DirectoryRead {
+            path: storage_root.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(slot_id) = file_name.strip_suffix(".runtime-save.json") else {
+            continue;
+        };
+        if runtime_save_slot_path(storage_root, slot_id).is_ok() {
+            slot_ids.push(slot_id.to_string());
+        }
+    }
+
+    slot_ids.sort();
+    Ok(slot_ids)
+}
+
 fn current_user_data_root(
     platform: RuntimeSavePlatform,
 ) -> Result<PathBuf, RuntimeSaveStorageError> {
@@ -356,6 +450,42 @@ fn current_user_data_root(
             .ok_or_else(|| RuntimeSaveStorageError::UserDataRootUnavailable {
                 platform,
                 reason: "XDG_DATA_HOME and HOME are not set".to_string(),
+            }),
+    }
+}
+
+fn current_user_cache_root(
+    platform: RuntimeSavePlatform,
+) -> Result<PathBuf, RuntimeSaveStorageError> {
+    match platform {
+        RuntimeSavePlatform::Windows => env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("USERPROFILE")
+                    .map(PathBuf::from)
+                    .map(|home| home.join("AppData").join("Local"))
+            })
+            .ok_or_else(|| RuntimeSaveStorageError::UserCacheRootUnavailable {
+                platform,
+                reason: "LOCALAPPDATA and USERPROFILE are not set".to_string(),
+            }),
+        RuntimeSavePlatform::MacOs => env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join("Library").join("Caches"))
+            .ok_or_else(|| RuntimeSaveStorageError::UserCacheRootUnavailable {
+                platform,
+                reason: "HOME is not set".to_string(),
+            }),
+        RuntimeSavePlatform::Linux => env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| home.join(".cache"))
+            })
+            .ok_or_else(|| RuntimeSaveStorageError::UserCacheRootUnavailable {
+                platform,
+                reason: "XDG_CACHE_HOME and HOME are not set".to_string(),
             }),
     }
 }
@@ -398,6 +528,45 @@ mod tests {
                 .join("tiles-saves")
                 .join("dev")
         );
+    }
+
+    #[test]
+    fn playtest_storage_uses_project_scoped_cache_directory() {
+        let adapter = RuntimeSaveStorageAdapter::playtest_for_platform(
+            RuntimeSavePlatform::Windows,
+            Path::new("AppData/Local"),
+            "my-game",
+        )
+        .expect("playtest adapter should resolve");
+
+        assert_eq!(
+            adapter.root(),
+            Path::new("AppData/Local")
+                .join("Tiles Engine")
+                .join("playtest-saves")
+                .join("my-game")
+        );
+        assert_eq!(adapter.profile(), RuntimeSaveStorageProfile::Playtest);
+    }
+
+    #[test]
+    fn playtest_and_exported_storage_roots_are_distinct() {
+        let playtest = RuntimeSaveStorageAdapter::playtest_for_platform(
+            RuntimeSavePlatform::Linux,
+            Path::new(".cache"),
+            "starter-village",
+        )
+        .expect("playtest adapter should resolve");
+        let exported = RuntimeSaveStorageAdapter::exported_game_for_platform(
+            RuntimeSavePlatform::Linux,
+            Path::new(".local/share"),
+            &sample_exported_game_config(),
+        )
+        .expect("exported adapter should resolve");
+
+        assert_ne!(playtest.root(), exported.root());
+        assert!(playtest.root().starts_with(Path::new(".cache")));
+        assert!(exported.root().starts_with(Path::new(".local/share")));
     }
 
     #[test]
@@ -494,11 +663,49 @@ mod tests {
     }
 
     #[test]
+    fn storage_adapter_lists_runtime_save_slots() {
+        let root = temp_storage_root("runtime-save-storage-list");
+        let adapter = RuntimeSaveStorageAdapter::playtest_for_platform(
+            RuntimeSavePlatform::Linux,
+            &root,
+            "my-game",
+        )
+        .expect("playtest adapter should resolve");
+        let snapshot = sample_runtime_save_snapshot();
+
+        adapter
+            .write_snapshot("slot-2", &snapshot)
+            .expect("slot 2 should write");
+        adapter
+            .write_snapshot("slot-1", &snapshot)
+            .expect("slot 1 should write");
+        fs::write(adapter.root().join("notes.txt"), b"ignore me").expect("note should write");
+        fs::write(
+            adapter.root().join("slot.3.runtime-save.json"),
+            b"ignore me",
+        )
+        .expect("invalid slot-shaped note should write");
+        let slots = adapter.list_slot_ids().expect("slots should list");
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(slots, vec!["slot-1".to_string(), "slot-2".to_string()]);
+    }
+
+    #[test]
     fn storage_adapter_rejects_path_like_slot_ids() {
         let adapter = RuntimeSaveStorageAdapter::development_editor("repo");
         let error = adapter
             .slot_path("../slot-1")
             .expect_err("path-like slot id should be rejected");
+
+        assert!(matches!(
+            error,
+            RuntimeSaveStorageError::SlotIdInvalid { .. }
+        ));
+
+        let error = adapter
+            .slot_path(" slot-1 ")
+            .expect_err("space-padded slot id should be rejected");
 
         assert!(matches!(
             error,
