@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 0,
+  "engineVersion": "0.1.0",
+  "projectId": "starter-village",
+  "projectContentHash": "blake3:project-after-map-edit",
+  "storageProfile": "localAppManaged",
+  "createdAtUtc": "2026-05-28T10:00:00Z",
+  "updatedAtUtc": "2026-05-28T10:18:00Z",
+  "retention": {
+    "keepLastActions": 200,
+    "keepHourlySnapshotsForHours": 48,
+    "keepDailySnapshotsForDays": 30,
+    "maxStorageMegabytes": 2048
+  },
+  "entries": [
+    {
+      "id": "history.2026-05-28T10-00-00Z.project-created",
+      "createdAtUtc": "2026-05-28T10:00:00Z",
+      "summary": "Created starter village project",
+      "author": {
+        "kind": "user",
+        "id": "local-user",
+        "displayName": "Local Creator"
+      },
+      "actionKind": "projectCreated",
+      "projectContentHashBefore": "blake3:empty-project",
+      "projectContentHashAfter": "blake3:project-created",
+      "storage": {
+        "kind": "fullSnapshot",
+        "status": "retained",
+        "snapshotPath": "snapshots/2026-05-28T10-00-00Z.full.tar.zst"
+      },
+      "changedFiles": [
+        {
+          "path": "manifest.json",
+          "changeKind": "added",
+          "contentKind": "json",
+          "storageStrategy": "snapshotCopy",
+          "afterHash": "blake3:manifest-created",
+          "afterStoragePath": "blobs/2026-05-28T10-00-00Z/manifest.json"
+        }
+      ],
+      "tags": ["boundary", "snapshot"]
+    },
+    {
+      "id": "history.2026-05-28T10-18-00Z.paint-map-and-hero",
+      "createdAtUtc": "2026-05-28T10:18:00Z",
+      "summary": "Painted village path and regenerated placeholder hero PNG",
+      "author": {
+        "kind": "generator",
+        "id": "tiles-engine.starter.generator",
+        "displayName": "Starter Generator"
+      },
+      "actionKind": "generatorRun",
+      "projectContentHashBefore": "blake3:project-created",
+      "projectContentHashAfter": "blake3:project-after-map-edit",
+      "storage": {
+        "kind": "delta",
+        "status": "retained",
+        "deltaPath": "deltas/2026-05-28T10-18-00Z.action.json"
+      },
+      "changedFiles": [
+        {
+          "path": "maps/village.map.json",
+          "changeKind": "modified",
+          "contentKind": "json",
+          "storageStrategy": "structuredDelta",
+          "beforeHash": "blake3:village-map-before",
+          "afterHash": "blake3:village-map-after",
+          "diffPath": "deltas/2026-05-28T10-18-00Z/village-map.patch"
+        },
+        {
+          "path": "assets/generated/placeholder-hero.png",
+          "changeKind": "added",
+          "contentKind": "png",
+          "storageStrategy": "snapshotCopy",
+          "afterHash": "blake3:placeholder-hero-png",
+          "afterStoragePath": "blobs/2026-05-28T10-18-00Z/placeholder-hero.png"
+        }
+      ],
+      "tags": ["generator", "png-copy"]
+    }
+  ]
+}
