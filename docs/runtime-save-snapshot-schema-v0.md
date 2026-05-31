@@ -75,5 +75,7 @@ V0 validation checks:
 - #97: Design runtime save migration strategy:
   [runtime-save-migration-strategy.md](runtime-save-migration-strategy.md).
 - #118: Implement runtime save migration scaffold.
+- #156: Define JSON runtime save delta schema:
+  [runtime-save-delta-schema-v0.md](runtime-save-delta-schema-v0.md).
 - Exported-game storage locations are documented in
   [exported-game-launch-path.md](exported-game-launch-path.md).
