@@ -373,6 +373,41 @@ pub struct TransformGizmoKeyboardModifiers {
     pub axis_lock: Option<MoveGizmoAxis>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransformGizmoPointerPhase {
+    Hover,
+    PointerDown,
+    Drag,
+    PointerUp,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformGizmoPointerInput {
+    pub phase: TransformGizmoPointerPhase,
+    pub pointer_screen: [f32; 2],
+    pub surface_size: [f32; 2],
+    pub snapping: TransformGizmoSnapState,
+    pub keyboard_modifiers: TransformGizmoKeyboardModifiers,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformGizmoPointerHit {
+    pub world_position: [f32; 2],
+    pub handle: Option<TransformGizmoHandle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformGizmoPointerUpdate {
+    pub state: TransformGizmoUxState,
+    pub hit: TransformGizmoPointerHit,
+    pub status_message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransformGizmoUxState {
@@ -468,6 +503,16 @@ pub enum TransformGizmoUxValidationError {
     EmptyErrorMessage,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum TransformGizmoPointerError {
+    InvalidMoveGizmo(MoveGizmoValidationError),
+    InvalidRotateScaleGizmo(RotateScaleGizmoValidationError),
+    InvalidCamera(Camera2dValidationError),
+    InvalidUxState(TransformGizmoUxValidationError),
+    InvalidPointer,
+    InvalidSurfaceSize,
+}
+
 impl fmt::Display for MoveGizmoValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -528,6 +573,27 @@ impl fmt::Display for TransformGizmoUxValidationError {
 }
 
 impl Error for TransformGizmoUxValidationError {}
+
+impl fmt::Display for TransformGizmoPointerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidMoveGizmo(error) => {
+                write!(formatter, "move gizmo is invalid: {error}")
+            }
+            Self::InvalidRotateScaleGizmo(error) => {
+                write!(formatter, "rotate/scale gizmo is invalid: {error}")
+            }
+            Self::InvalidCamera(error) => write!(formatter, "camera is invalid: {error:?}"),
+            Self::InvalidUxState(error) => {
+                write!(formatter, "transform gizmo state is invalid: {error}")
+            }
+            Self::InvalidPointer => write!(formatter, "transform pointer is invalid"),
+            Self::InvalidSurfaceSize => write!(formatter, "transform surface size is invalid"),
+        }
+    }
+}
+
+impl Error for TransformGizmoPointerError {}
 
 impl fmt::Display for OverlayPrimitiveValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1965,6 +2031,24 @@ impl TransformGizmoKeyboardModifiers {
     }
 }
 
+impl TransformGizmoPointerInput {
+    pub fn validate(&self) -> Result<(), TransformGizmoPointerError> {
+        if self.pointer_screen.iter().any(|value| !value.is_finite()) {
+            return Err(TransformGizmoPointerError::InvalidPointer);
+        }
+
+        if self
+            .surface_size
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(TransformGizmoPointerError::InvalidSurfaceSize);
+        }
+
+        Ok(())
+    }
+}
+
 impl TransformGizmoUxState {
     pub fn idle(selection_id: impl Into<String>) -> Self {
         Self {
@@ -2051,6 +2135,80 @@ impl TransformGizmoUxState {
             axis_lock_status_fragment(self.keyboard_modifiers.axis_lock)
         ))
     }
+
+    pub fn apply_pointer_event(
+        &self,
+        move_gizmo: &MoveGizmo,
+        rotate_scale_gizmo: &RotateScaleGizmo,
+        camera: &Camera2d,
+        input: TransformGizmoPointerInput,
+    ) -> Result<TransformGizmoPointerUpdate, TransformGizmoPointerError> {
+        self.validate()
+            .map_err(TransformGizmoPointerError::InvalidUxState)?;
+        move_gizmo
+            .validate()
+            .map_err(TransformGizmoPointerError::InvalidMoveGizmo)?;
+        rotate_scale_gizmo
+            .validate()
+            .map_err(TransformGizmoPointerError::InvalidRotateScaleGizmo)?;
+        camera
+            .validate()
+            .map_err(TransformGizmoPointerError::InvalidCamera)?;
+        input.validate()?;
+
+        let hit = hit_test_transform_gizmo(move_gizmo, rotate_scale_gizmo, camera, input);
+        let mut state = self.clone();
+        state.snapping = input.snapping;
+        state.keyboard_modifiers = input.keyboard_modifiers;
+        state.error_message = None;
+
+        match input.phase {
+            TransformGizmoPointerPhase::Hover => {
+                if state.active_handle.is_none() {
+                    state.hovered_handle = hit.handle;
+                }
+            }
+            TransformGizmoPointerPhase::PointerDown => {
+                state.hovered_handle = hit.handle;
+                state.active_handle = hit.handle;
+            }
+            TransformGizmoPointerPhase::Drag => {
+                state.hovered_handle = hit.handle;
+            }
+            TransformGizmoPointerPhase::PointerUp => {
+                state.hovered_handle = hit.handle;
+                state.active_handle = None;
+            }
+            TransformGizmoPointerPhase::Cancel => {
+                state.hovered_handle = None;
+                state.active_handle = None;
+            }
+        }
+
+        state
+            .validate()
+            .map_err(TransformGizmoPointerError::InvalidUxState)?;
+
+        let status_message = if input.phase == TransformGizmoPointerPhase::Cancel {
+            format!(
+                "Transform drag cancelled. {} {}",
+                state
+                    .snapping
+                    .status_fragment(state.keyboard_modifiers.snap),
+                axis_lock_status_fragment(state.keyboard_modifiers.axis_lock)
+            )
+        } else {
+            state
+                .status_message()
+                .map_err(TransformGizmoPointerError::InvalidUxState)?
+        };
+
+        Ok(TransformGizmoPointerUpdate {
+            state,
+            hit,
+            status_message,
+        })
+    }
 }
 
 impl TransformGizmoSnapState {
@@ -2088,6 +2246,106 @@ fn axis_lock_status_fragment(axis_lock: Option<MoveGizmoAxis>) -> &'static str {
         Some(MoveGizmoAxis::Free) => "Axis lock free.",
         None => "Axis lock off.",
     }
+}
+
+fn hit_test_transform_gizmo(
+    move_gizmo: &MoveGizmo,
+    rotate_scale_gizmo: &RotateScaleGizmo,
+    camera: &Camera2d,
+    input: TransformGizmoPointerInput,
+) -> TransformGizmoPointerHit {
+    let world_position = camera.screen_to_world(input.pointer_screen, input.surface_size);
+
+    TransformGizmoPointerHit {
+        world_position,
+        handle: transform_gizmo_handle_at_world_point(
+            move_gizmo,
+            rotate_scale_gizmo,
+            world_position,
+        ),
+    }
+}
+
+fn transform_gizmo_handle_at_world_point(
+    move_gizmo: &MoveGizmo,
+    rotate_scale_gizmo: &RotateScaleGizmo,
+    point: [f32; 2],
+) -> Option<TransformGizmoHandle> {
+    let move_radius = move_gizmo.handle_size * 0.85;
+    if point_hits_center(point, move_gizmo.position, move_radius) {
+        return Some(TransformGizmoHandle::MoveFree);
+    }
+
+    let scale_radius = rotate_scale_gizmo.handle_size * 0.85;
+    let corners = rotate_scale_gizmo.corners();
+    for (handle, center) in [
+        (TransformGizmoHandle::ScaleNorthWest, corners[0]),
+        (TransformGizmoHandle::ScaleNorthEast, corners[1]),
+        (TransformGizmoHandle::ScaleSouthEast, corners[2]),
+        (TransformGizmoHandle::ScaleSouthWest, corners[3]),
+    ] {
+        if point_hits_center(point, center, scale_radius) {
+            return Some(handle);
+        }
+    }
+
+    let rotate_anchor = [
+        rotate_scale_gizmo.center[0],
+        rotate_scale_gizmo.center[1]
+            + rotate_scale_gizmo.size[1] * 0.5
+            + rotate_scale_gizmo.rotation_handle_offset,
+    ];
+    if point_hits_center(point, rotate_anchor, rotate_scale_gizmo.handle_size) {
+        return Some(TransformGizmoHandle::Rotate);
+    }
+
+    let x_end = [
+        move_gizmo.position[0] + move_gizmo.axis_length,
+        move_gizmo.position[1],
+    ];
+    let y_end = [
+        move_gizmo.position[0],
+        move_gizmo.position[1] + move_gizmo.axis_length,
+    ];
+    let line_tolerance = move_gizmo.handle_size * 0.38;
+
+    if point_hits_center(point, x_end, move_radius)
+        || distance_to_segment(point, move_gizmo.position, x_end) <= line_tolerance
+    {
+        return Some(TransformGizmoHandle::MoveX);
+    }
+
+    if point_hits_center(point, y_end, move_radius)
+        || distance_to_segment(point, move_gizmo.position, y_end) <= line_tolerance
+    {
+        return Some(TransformGizmoHandle::MoveY);
+    }
+
+    None
+}
+
+fn point_hits_center(point: [f32; 2], center: [f32; 2], radius: f32) -> bool {
+    let delta_x = point[0] - center[0];
+    let delta_y = point[1] - center[1];
+
+    delta_x * delta_x + delta_y * delta_y <= radius * radius
+}
+
+fn distance_to_segment(point: [f32; 2], start: [f32; 2], end: [f32; 2]) -> f32 {
+    let segment_x = end[0] - start[0];
+    let segment_y = end[1] - start[1];
+    let length_squared = segment_x * segment_x + segment_y * segment_y;
+
+    if length_squared <= f32::EPSILON {
+        return ((point[0] - start[0]).powi(2) + (point[1] - start[1]).powi(2)).sqrt();
+    }
+
+    let t = (((point[0] - start[0]) * segment_x + (point[1] - start[1]) * segment_y)
+        / length_squared)
+        .clamp(0.0, 1.0);
+    let projection = [start[0] + t * segment_x, start[1] + t * segment_y];
+
+    ((point[0] - projection[0]).powi(2) + (point[1] - projection[1]).powi(2)).sqrt()
 }
 
 fn scale_handle_primitive(
@@ -4053,6 +4311,100 @@ mod tests {
     }
 
     #[test]
+    fn transform_gizmo_pointer_hover_sets_hovered_handle() {
+        let (move_gizmo, rotate_scale_gizmo) = test_pointer_gizmos();
+        let camera = test_pointer_camera();
+        let input = test_pointer_input(TransformGizmoPointerPhase::Hover, [2.8, 3.0], &camera);
+
+        let update = TransformGizmoUxState::idle("selection.hero")
+            .apply_pointer_event(&move_gizmo, &rotate_scale_gizmo, &camera, input)
+            .expect("hover should update transform state");
+
+        assert_eq!(update.hit.handle, Some(TransformGizmoHandle::MoveX));
+        assert_eq!(
+            update.state.hovered_handle,
+            Some(TransformGizmoHandle::MoveX)
+        );
+        assert!(update.status_message.contains("Ready to drag move X axis"));
+    }
+
+    #[test]
+    fn transform_gizmo_pointer_drag_flow_sets_and_clears_active_handle() {
+        let (move_gizmo, rotate_scale_gizmo) = test_pointer_gizmos();
+        let camera = test_pointer_camera();
+        let down = test_pointer_input(TransformGizmoPointerPhase::PointerDown, [2.0, 3.0], &camera);
+        let drag = test_pointer_input(TransformGizmoPointerPhase::Drag, [2.4, 3.0], &camera);
+        let up = test_pointer_input(TransformGizmoPointerPhase::PointerUp, [2.4, 3.0], &camera);
+
+        let down_update = TransformGizmoUxState::idle("selection.hero")
+            .apply_pointer_event(&move_gizmo, &rotate_scale_gizmo, &camera, down)
+            .expect("pointer down should activate a handle");
+        let drag_update = down_update
+            .state
+            .apply_pointer_event(&move_gizmo, &rotate_scale_gizmo, &camera, drag)
+            .expect("drag should keep active handle");
+        let up_update = drag_update
+            .state
+            .apply_pointer_event(&move_gizmo, &rotate_scale_gizmo, &camera, up)
+            .expect("pointer up should clear active handle");
+
+        assert_eq!(
+            down_update.state.active_handle,
+            Some(TransformGizmoHandle::MoveFree)
+        );
+        assert_eq!(
+            drag_update.state.active_handle,
+            Some(TransformGizmoHandle::MoveFree)
+        );
+        assert_eq!(up_update.state.active_handle, None);
+    }
+
+    #[test]
+    fn transform_gizmo_pointer_cancel_clears_active_handle_and_reports_status() {
+        let (move_gizmo, rotate_scale_gizmo) = test_pointer_gizmos();
+        let camera = test_pointer_camera();
+        let state = TransformGizmoUxState {
+            active_handle: Some(TransformGizmoHandle::Rotate),
+            hovered_handle: Some(TransformGizmoHandle::Rotate),
+            ..TransformGizmoUxState::idle("selection.hero")
+        };
+        let input = test_pointer_input(TransformGizmoPointerPhase::Cancel, [2.0, 3.0], &camera);
+
+        let update = state
+            .apply_pointer_event(&move_gizmo, &rotate_scale_gizmo, &camera, input)
+            .expect("cancel should clear transform state");
+
+        assert_eq!(update.state.active_handle, None);
+        assert_eq!(update.state.hovered_handle, None);
+        assert!(update.status_message.contains("Transform drag cancelled"));
+    }
+
+    #[test]
+    fn transform_gizmo_pointer_passes_modifier_state_into_ux_state() {
+        let (move_gizmo, rotate_scale_gizmo) = test_pointer_gizmos();
+        let camera = test_pointer_camera();
+        let mut input =
+            test_pointer_input(TransformGizmoPointerPhase::PointerDown, [2.8, 3.0], &camera);
+        input.snapping = TransformGizmoSnapState::grid_and_angle(0.5, 15.0);
+        input.keyboard_modifiers = TransformGizmoKeyboardModifiers {
+            snap: true,
+            axis_lock: Some(MoveGizmoAxis::X),
+        };
+
+        let update = TransformGizmoUxState::idle("selection.hero")
+            .apply_pointer_event(&move_gizmo, &rotate_scale_gizmo, &camera, input)
+            .expect("modifier state should be accepted");
+
+        assert!(update.state.keyboard_modifiers.snap);
+        assert_eq!(
+            update.state.keyboard_modifiers.axis_lock,
+            Some(MoveGizmoAxis::X)
+        );
+        assert!(update.status_message.contains("Snapping grid 0.50"));
+        assert!(update.status_message.contains("Axis lock X"));
+    }
+
+    #[test]
     fn sprite_batch_groups_instances_by_atlas_in_draw_order() {
         let mut batch = SpriteBatch {
             schema_version: SPRITE_BATCH_SCHEMA_VERSION,
@@ -4232,6 +4584,54 @@ mod tests {
             size: [2.0, 2.0],
             handle_size: 0.2,
             rotation_handle_offset: 0.8,
+        }
+    }
+
+    fn test_pointer_gizmos() -> (MoveGizmo, RotateScaleGizmo) {
+        (
+            MoveGizmo {
+                id: "gizmo.hero".to_string(),
+                selection_id: "selection.hero".to_string(),
+                position: [2.0, 3.0],
+                axis_length: 0.8,
+                handle_size: 0.14,
+            },
+            RotateScaleGizmo {
+                id: "gizmo.hero".to_string(),
+                selection_id: "selection.hero".to_string(),
+                center: [2.0, 3.0],
+                size: [1.0, 1.0],
+                handle_size: 0.18,
+                rotation_handle_offset: 0.55,
+            },
+        )
+    }
+
+    fn test_pointer_camera() -> Camera2d {
+        Camera2d {
+            position: [2.0, 3.0],
+            viewport_size: [4.0, 4.0],
+            zoom: 1.0,
+        }
+    }
+
+    fn test_pointer_input(
+        phase: TransformGizmoPointerPhase,
+        world_position: [f32; 2],
+        camera: &Camera2d,
+    ) -> TransformGizmoPointerInput {
+        let surface_size = [400.0, 400.0];
+        let clip = camera.world_to_clip(world_position);
+
+        TransformGizmoPointerInput {
+            phase,
+            pointer_screen: [
+                (clip[0] + 1.0) * 0.5 * surface_size[0],
+                (1.0 - clip[1]) * 0.5 * surface_size[1],
+            ],
+            surface_size,
+            snapping: TransformGizmoSnapState::disabled(),
+            keyboard_modifiers: TransformGizmoKeyboardModifiers::none(),
         }
     }
 

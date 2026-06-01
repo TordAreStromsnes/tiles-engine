@@ -2,8 +2,8 @@
 
 Issue: [#85](https://github.com/TordAreStromsnes/tiles-engine/issues/85)
 
-This slice adds first-pass UX state for transform gizmos without wiring final
-pointer events or redesigning editor inspectors.
+This slice adds first-pass UX state for transform gizmos without applying final
+scene transforms or redesigning editor inspectors.
 
 ## Interaction State
 
@@ -69,7 +69,8 @@ wording for every transform mode.
 
 ## Current Limits
 
-- No pointer event wiring yet.
+- First pointer event wiring is documented in
+  [transform-gizmo-pointer-events-mvp.md](transform-gizmo-pointer-events-mvp.md).
 - No final keyboard shortcut settings.
 - No accessibility pass.
 - No hover/active color theming beyond the state contract.
@@ -79,8 +80,9 @@ wording for every transform mode.
 
 ## Manual Verification Notes
 
-Manual editor verification is deferred until pointer events are wired into the
-desktop/native preview command path. Automated tests currently cover:
+Manual editor verification for the first pointer bridge is tracked in
+[transform-gizmo-pointer-events-mvp.md](transform-gizmo-pointer-events-mvp.md).
+Automated tests currently cover:
 
 - active and hover visual state resolution;
 - snapping and axis-lock status text;

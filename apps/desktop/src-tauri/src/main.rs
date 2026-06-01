@@ -9,28 +9,33 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri_plugin_shell::ShellExt;
 use tiles_core::{
-    create_project_from_template as create_tiles_project_from_template, load_project,
-    load_sprite_image_file_metadata, load_sprite_image_metadata, project_template_catalog,
-    sample_runtime_save_snapshot, save_project, standard_runtime_safety_budget_profile,
-    validate_playtest_snapshot, AssetFileRef, AssetFileRole, AssetKind, AssetLicenseMetadata,
-    AssetLicenseStatus, AssetProvenance, AssetRegistry, AssetRegistryEntry, AutoTileBrushStroke,
-    AutoTilePaintResult, GeneratedStarterAssetFile, MenuSettingsDocument,
-    PlaytestSnapshotDiagnostic, PlaytestSnapshotValidationReport, ProjectHistoryActionKind,
-    ProjectHistoryAppendRequest, ProjectHistoryArtifactWrite, ProjectHistoryAuthor,
-    ProjectHistoryAuthorKind, ProjectHistoryChangedFile, ProjectHistoryEntry,
-    ProjectHistoryEntryStorage, ProjectHistoryEntryStorageKind, ProjectHistoryFileChangeKind,
-    ProjectHistoryFileContentKind, ProjectHistoryFileStorageStrategy,
-    ProjectHistoryRetentionPolicy, ProjectHistoryStorageAdapter, ProjectHistoryStorageStatus,
-    ProjectTemplateCreationRequest, ProjectTemplateMetadata, RuntimeSafetyBudgetUsage,
-    RuntimeSavePlatform, RuntimeSaveSnapshot, RuntimeSaveStorageAdapter, SceneDocument,
-    SpriteImageMetadata, SpriteRegistryFrame, SpriteRegistrySource, SpriteRegistrySourceType,
-    TerrainAutoTileRuleCatalog, TileMap, TilesProject, VariableValue, PROJECT_FORMAT_VERSION,
+    create_project_from_template as create_tiles_project_from_template, hit_test_selection,
+    load_project, load_sprite_image_file_metadata, load_sprite_image_metadata,
+    project_template_catalog, sample_runtime_save_snapshot, save_project,
+    standard_runtime_safety_budget_profile, validate_playtest_snapshot, AssetFileRef,
+    AssetFileRole, AssetKind, AssetLicenseMetadata, AssetLicenseStatus, AssetProvenance,
+    AssetRegistry, AssetRegistryEntry, AutoTileBrushStroke, AutoTilePaintResult,
+    GeneratedStarterAssetFile, MenuSettingsDocument, PlaytestSnapshotDiagnostic,
+    PlaytestSnapshotValidationReport, ProjectHistoryActionKind, ProjectHistoryAppendRequest,
+    ProjectHistoryArtifactWrite, ProjectHistoryAuthor, ProjectHistoryAuthorKind,
+    ProjectHistoryChangedFile, ProjectHistoryEntry, ProjectHistoryEntryStorage,
+    ProjectHistoryEntryStorageKind, ProjectHistoryFileChangeKind, ProjectHistoryFileContentKind,
+    ProjectHistoryFileStorageStrategy, ProjectHistoryRetentionPolicy, ProjectHistoryStorageAdapter,
+    ProjectHistoryStorageStatus, ProjectTemplateCreationRequest, ProjectTemplateMetadata,
+    RuntimeSafetyBudgetUsage, RuntimeSavePlatform, RuntimeSaveSnapshot, RuntimeSaveStorageAdapter,
+    SceneDocument, SceneEntity, SelectionHitTestInput, SelectionHitTestResult, SelectionItem,
+    SelectionState, SelectionTarget, SpriteImageMetadata, SpriteRegistryFrame,
+    SpriteRegistrySource, SpriteRegistrySourceType, TerrainAutoTileRuleCatalog, TileMap,
+    TilesProject, VariableValue, WorldBounds, PROJECT_FORMAT_VERSION,
+    SELECTION_STATE_SCHEMA_VERSION,
 };
 use tiles_core::{PixelRect, ASSETS_DIR, ASSET_REGISTRY_FILE, MANIFEST_FILE};
 use tiles_renderer::{
-    default_preview_scene, preview_snapshot, PreviewLight, PreviewLightFalloff, PreviewLightKind,
-    PreviewLightOccluder, PreviewLightOccluderShape, PreviewLightProbe, PreviewLighting,
-    PreviewSnapshot,
+    default_preview_scene, preview_snapshot, Camera2d, MoveGizmo, MoveGizmoAxis, PreviewLight,
+    PreviewLightFalloff, PreviewLightKind, PreviewLightOccluder, PreviewLightOccluderShape,
+    PreviewLightProbe, PreviewLighting, PreviewSnapshot, RotateScaleGizmo, TransformGizmoHandle,
+    TransformGizmoKeyboardModifiers, TransformGizmoPointerPhase, TransformGizmoSnapState,
+    TransformGizmoUxState,
 };
 use tiles_runtime::{
     RuntimeDomainActionEvaluator, RuntimeDomainActionOutput, RuntimeDomainDiagnosticSeverity,
@@ -43,6 +48,7 @@ const PLAYTEST_SNAPSHOT_FILE_NAME: &str = "preview-snapshot.json";
 const PLAYTEST_LAUNCH_MARKER_FILE_NAME: &str = "launch-ok.json";
 const PLAYTEST_SUCCESSFUL_SNAPSHOT_RETAIN_COUNT: usize = 5;
 const PLAYTEST_SAVE_PROJECT_ID: &str = "my-game";
+const SCENE_COMPOSER_TILE_SIZE_PX: f32 = 48.0;
 
 #[tauri::command]
 fn engine_status() -> tiles_core::EngineStatus {
@@ -79,6 +85,179 @@ fn validate_scene(scene: SceneDocument) -> SceneValidation {
             map_count: scene.map_ids.len(),
         },
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransformGizmoPointerRequest {
+    scene: SceneDocument,
+    selected_entity_id: Option<String>,
+    state: Option<TransformGizmoUxState>,
+    phase: TransformGizmoPointerPhase,
+    pointer_screen: [f32; 2],
+    surface_size: [f32; 2],
+    snapping: TransformGizmoSnapState,
+    keyboard_modifiers: TransformGizmoKeyboardModifiers,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransformGizmoPointerResult {
+    selected_entity_id: Option<String>,
+    state: TransformGizmoUxState,
+    selection_hit: SelectionHitTestResult,
+    world_position: [f32; 2],
+    status_message: String,
+}
+
+#[tauri::command]
+fn handle_transform_gizmo_pointer_event(
+    request: TransformGizmoPointerRequest,
+) -> Result<TransformGizmoPointerResult, String> {
+    request
+        .scene
+        .validate()
+        .map_err(|error| error.to_string())?;
+
+    let camera = scene_composer_camera(request.surface_size);
+    let selection_state =
+        selection_state_from_scene(&request.scene, request.selected_entity_id.as_deref());
+    let selection_hit = hit_test_selection(
+        &selection_state,
+        &camera,
+        SelectionHitTestInput {
+            pointer_screen: request.pointer_screen,
+            surface_size: request.surface_size,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+
+    let selected_entity_id = selected_entity_id_after_pointer_phase(&request, &selection_hit)
+        .or_else(|| request.selected_entity_id.clone());
+    let selected_entity = selected_entity_id
+        .as_ref()
+        .and_then(|entity_id| {
+            request
+                .scene
+                .entities
+                .iter()
+                .find(|entity| &entity.id == entity_id)
+        })
+        .or_else(|| request.scene.entities.first())
+        .ok_or_else(|| "scene does not contain an entity for transform input".to_string())?;
+    let selection_id = selected_entity.id.clone();
+    let base_state = request
+        .state
+        .filter(|state| state.selection_id == selection_id)
+        .unwrap_or_else(|| TransformGizmoUxState::idle(selection_id.clone()));
+    let (move_gizmo, rotate_scale_gizmo) = transform_gizmos_for_entity(selected_entity);
+    let update = base_state
+        .apply_pointer_event(
+            &move_gizmo,
+            &rotate_scale_gizmo,
+            &camera,
+            tiles_renderer::TransformGizmoPointerInput {
+                phase: request.phase,
+                pointer_screen: request.pointer_screen,
+                surface_size: request.surface_size,
+                snapping: request.snapping,
+                keyboard_modifiers: request.keyboard_modifiers,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+
+    Ok(TransformGizmoPointerResult {
+        selected_entity_id: Some(selected_entity.id.clone()),
+        state: update.state,
+        selection_hit,
+        world_position: update.hit.world_position,
+        status_message: update.status_message,
+    })
+}
+
+fn selected_entity_id_after_pointer_phase(
+    request: &TransformGizmoPointerRequest,
+    selection_hit: &SelectionHitTestResult,
+) -> Option<String> {
+    if request.phase != TransformGizmoPointerPhase::PointerDown {
+        return None;
+    }
+
+    selection_hit
+        .primary_hit
+        .as_ref()
+        .and_then(|hit| match &hit.target {
+            SelectionTarget::SceneEntity { entity_id, .. } => Some(entity_id.clone()),
+            _ => None,
+        })
+}
+
+fn selection_state_from_scene(
+    scene: &SceneDocument,
+    selected_entity_id: Option<&str>,
+) -> SelectionState {
+    let primary_selection_id = selected_entity_id
+        .filter(|entity_id| scene.entities.iter().any(|entity| entity.id == *entity_id))
+        .map(str::to_string);
+
+    SelectionState {
+        schema_version: SELECTION_STATE_SCHEMA_VERSION,
+        id: format!("{}.selection", scene.id),
+        primary_selection_id,
+        items: scene
+            .entities
+            .iter()
+            .map(|entity| SelectionItem {
+                id: entity.id.clone(),
+                target: SelectionTarget::SceneEntity {
+                    scene_id: scene.id.clone(),
+                    entity_id: entity.id.clone(),
+                },
+                bounds: Some(WorldBounds {
+                    x: entity.position.x - 0.5,
+                    y: entity.position.y - 0.5,
+                    z: entity.position.z,
+                    width: 1.0,
+                    height: 1.0,
+                }),
+            })
+            .collect(),
+    }
+}
+
+fn scene_composer_camera(surface_size: [f32; 2]) -> Camera2d {
+    let viewport_size = [
+        (surface_size[0] / SCENE_COMPOSER_TILE_SIZE_PX).max(1.0),
+        (surface_size[1] / SCENE_COMPOSER_TILE_SIZE_PX).max(1.0),
+    ];
+
+    Camera2d {
+        position: [viewport_size[0] * 0.5, viewport_size[1] * 0.5],
+        viewport_size,
+        zoom: 1.0,
+    }
+}
+
+fn transform_gizmos_for_entity(entity: &SceneEntity) -> (MoveGizmo, RotateScaleGizmo) {
+    let position = [entity.position.x, entity.position.y];
+
+    (
+        MoveGizmo {
+            id: format!("gizmo.{}", entity.id),
+            selection_id: entity.id.clone(),
+            position,
+            axis_length: 1.0,
+            handle_size: 0.28,
+        },
+        RotateScaleGizmo {
+            id: format!("gizmo.{}", entity.id),
+            selection_id: entity.id.clone(),
+            center: position,
+            size: [1.0, 1.0],
+            handle_size: 0.28,
+            rotation_handle_offset: 0.72,
+        },
+    )
 }
 
 #[derive(Debug, Serialize)]
@@ -3294,6 +3473,7 @@ fn main() {
             engine_status,
             sample_scene,
             validate_scene,
+            handle_transform_gizmo_pointer_event,
             preview_auto_tile_brush_stroke,
             sample_menu_settings,
             validate_menu_settings,
@@ -3381,6 +3561,82 @@ mod tests {
             native_preview_sidecar_binary_name("x86_64-unknown-linux-gnu"),
             "tiles-native-preview-x86_64-unknown-linux-gnu"
         );
+    }
+
+    #[test]
+    fn transform_gizmo_pointer_down_selects_scene_entity_and_sets_active_handle() {
+        let request = transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [4.0, 5.0],
+        );
+
+        let result = handle_transform_gizmo_pointer_event(request)
+            .expect("pointer down should update transform state");
+
+        assert_eq!(result.selected_entity_id.as_deref(), Some("entity.player"));
+        assert_eq!(
+            result.state.active_handle,
+            Some(TransformGizmoHandle::MoveFree)
+        );
+        assert_eq!(
+            result
+                .selection_hit
+                .primary_hit
+                .as_ref()
+                .map(|hit| hit.item_id.as_str()),
+            Some("entity.player")
+        );
+    }
+
+    #[test]
+    fn transform_gizmo_pointer_cancel_clears_active_state() {
+        let down = handle_transform_gizmo_pointer_event(transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [4.0, 5.0],
+        ))
+        .expect("pointer down should update transform state");
+        let mut cancel = transform_pointer_request(
+            TransformGizmoPointerPhase::Cancel,
+            "entity.player",
+            [4.0, 5.0],
+        );
+        cancel.state = Some(down.state);
+
+        let result = handle_transform_gizmo_pointer_event(cancel)
+            .expect("cancel should update transform state");
+
+        assert_eq!(result.state.active_handle, None);
+        assert!(result.status_message.contains("Transform drag cancelled"));
+    }
+
+    #[test]
+    fn transform_gizmo_pointer_passes_snap_and_axis_lock_modifiers() {
+        let mut request = transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [5.0, 5.0],
+        );
+        request.snapping = TransformGizmoSnapState::grid_and_angle(0.5, 15.0);
+        request.keyboard_modifiers = TransformGizmoKeyboardModifiers {
+            snap: true,
+            axis_lock: Some(MoveGizmoAxis::X),
+        };
+
+        let result = handle_transform_gizmo_pointer_event(request)
+            .expect("modifiers should update transform state");
+
+        assert_eq!(
+            result.state.active_handle,
+            Some(TransformGizmoHandle::MoveX)
+        );
+        assert!(result.state.keyboard_modifiers.snap);
+        assert_eq!(
+            result.state.keyboard_modifiers.axis_lock,
+            Some(MoveGizmoAxis::X)
+        );
+        assert!(result.status_message.contains("Axis lock X"));
     }
 
     #[test]
@@ -4413,6 +4669,29 @@ mod tests {
 
     fn temp_workspace_root(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("tiles-engine-{name}-{}", std::process::id()))
+    }
+
+    fn transform_pointer_request(
+        phase: TransformGizmoPointerPhase,
+        selected_entity_id: &str,
+        world_position: [f32; 2],
+    ) -> TransformGizmoPointerRequest {
+        let surface_size = [1152.0, 768.0];
+        let pointer_screen = [
+            world_position[0] * SCENE_COMPOSER_TILE_SIZE_PX,
+            surface_size[1] - world_position[1] * SCENE_COMPOSER_TILE_SIZE_PX,
+        ];
+
+        TransformGizmoPointerRequest {
+            scene: tiles_core::sample_village_scene(),
+            selected_entity_id: Some(selected_entity_id.to_string()),
+            state: Some(TransformGizmoUxState::idle(selected_entity_id)),
+            phase,
+            pointer_screen,
+            surface_size,
+            snapping: TransformGizmoSnapState::disabled(),
+            keyboard_modifiers: TransformGizmoKeyboardModifiers::none(),
+        }
     }
 
     fn write_fixture(path: &Path, bytes: &[u8]) {

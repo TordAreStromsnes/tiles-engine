@@ -65,12 +65,11 @@ preview rendering.
 
 ## Current Limits
 
-- No pointer input wiring yet.
-- No hit testing yet.
-- Rotate and scale handles are prototype-level and not wired to pointer input.
-- No snapping or keyboard modifier behavior.
-- Hover, active, disabled, and status states are defined but not wired to input.
-- Snapping and keyboard modifier behavior is state-only.
+- First pointer input wiring is documented in
+  [transform-gizmo-pointer-events-mvp.md](transform-gizmo-pointer-events-mvp.md).
+- Rotate and scale handles still do not apply final scene transforms.
+- No production snapping polish yet.
+- Accessibility affordances remain follow-up work.
 
 ## Manual Verification
 
@@ -82,3 +81,4 @@ types and camera helpers were added.
 - #80: Prototype selection hit testing MVP.
 - #84: Prototype rotate and scale gizmo handles.
 - #85: Polish transform gizmo UX.
+- #109: Wire transform gizmo pointer events.
