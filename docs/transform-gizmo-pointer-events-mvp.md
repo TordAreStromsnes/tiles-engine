@@ -35,7 +35,8 @@ The first scene viewport path supports these handles:
 
 This issue only wires interaction state. Applying transforms to scene data,
 polished snapping behavior, accessibility affordances, and richer handle hit
-shapes remain future work.
+shapes remain future work. Accessibility requirements are specified in
+[transform-gizmo-accessibility-pass.md](transform-gizmo-accessibility-pass.md).
 
 ## Manual Verification Notes
 
@@ -58,3 +59,6 @@ Rust unit tests and TypeScript build checks.
 
 - #110: Design Transform Gizmo Accessibility Pass.
 - #222: Apply transform gizmo drags to scene data.
+- #224: Implement keyboard-only transform gizmo controls.
+- #225: Add transform gizmo accessibility announcements and shortcut
+  affordances.

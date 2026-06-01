@@ -115,5 +115,6 @@ documented in
 - No packed-atlas edge extrusion for linear filtering yet.
 - No clipping, blend modes, or material flags yet.
 - No final GPU light-mask, shadow, or shader lighting pass yet.
-- No final transform application, accessibility pass, or polished gizmo editing
-  yet.
+- No final transform application or polished gizmo editing yet. Transform gizmo
+  accessibility requirements are documented in
+  [transform-gizmo-accessibility-pass.md](transform-gizmo-accessibility-pass.md).

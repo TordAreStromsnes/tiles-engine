@@ -50,7 +50,8 @@ keyboard modifier is pressed. V0 assumes:
 - `Esc`: cancel active drag and return to idle.
 
 These are documented assumptions only. Platform-specific shortcuts and
-accessibility alternatives still need a later pass.
+accessibility alternatives are specified in
+[transform-gizmo-accessibility-pass.md](transform-gizmo-accessibility-pass.md).
 
 ## Status Feedback
 
@@ -72,7 +73,9 @@ wording for every transform mode.
 - First pointer event wiring is documented in
   [transform-gizmo-pointer-events-mvp.md](transform-gizmo-pointer-events-mvp.md).
 - No final keyboard shortcut settings.
-- No accessibility pass.
+- Accessibility design is documented in
+  [transform-gizmo-accessibility-pass.md](transform-gizmo-accessibility-pass.md);
+  implementation remains follow-up work.
 - No hover/active color theming beyond the state contract.
 - Snapping is represented as state and status, not applied to transform deltas
   yet.
@@ -93,3 +96,5 @@ Automated tests currently cover:
 
 - [#109 Wire Transform Gizmo Pointer Events](https://github.com/TordAreStromsnes/tiles-engine/issues/109)
 - [#110 Design Transform Gizmo Accessibility Pass](https://github.com/TordAreStromsnes/tiles-engine/issues/110)
+- [#224 Implement keyboard-only transform gizmo controls](https://github.com/TordAreStromsnes/tiles-engine/issues/224)
+- [#225 Add transform gizmo accessibility announcements and shortcut affordances](https://github.com/TordAreStromsnes/tiles-engine/issues/225)
