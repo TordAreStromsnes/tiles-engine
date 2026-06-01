@@ -106,6 +106,11 @@ Implement #118:
 - Add unit tests for current V0, future version, missing schema version,
   malformed JSON, and unsupported older versions.
 
+The first scaffold is exposed from `crates/tiles-core::runtime_save` as
+`parse_runtime_save_envelope`, `RuntimeSaveMigrationRegistry`, and
+`load_runtime_save_snapshot_compatible`. It classifies compatibility and returns
+backup-needed metadata, but it does not read, write, back up, or replace files.
+
 Real V0-to-V1 field migration should wait until V1 exists.
 
 ## Data Loss Risks
