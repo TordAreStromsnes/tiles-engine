@@ -36,7 +36,8 @@ region shapes into simple rectangular `WorldBounds`.
 
 - Axis-aligned rectangular bounds only.
 - No cycling through overlapping candidates yet.
-- No native pointer event bridge yet.
+- First native pointer event bridge is documented in
+  [transform-gizmo-pointer-events-mvp.md](transform-gizmo-pointer-events-mvp.md).
 - No transform editing or drag behavior in this slice.
 - Assets selected from a library can still omit bounds and are ignored by world
   hit testing.
@@ -51,8 +52,8 @@ Automated tests cover:
 - miss behavior;
 - invalid surface-size errors.
 
-Manual preview verification is deferred until pointer events are wired from the
-desktop/native preview surface into the selection command path.
+Manual preview verification for transform pointer state is tracked in
+[transform-gizmo-pointer-events-mvp.md](transform-gizmo-pointer-events-mvp.md).
 
 ## Follow-Ups
 

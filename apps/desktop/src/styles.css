@@ -311,6 +311,7 @@ h1 {
   inset: 0;
   min-width: 1152px;
   min-height: 768px;
+  touch-action: none;
 }
 
 .asset-library-canvas {
@@ -1067,6 +1068,118 @@ h1 {
   color: #fff;
   background: #b94343;
   border-color: #fff1d7;
+}
+
+.transform-gizmo-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.transform-gizmo-axis {
+  position: absolute;
+  width: 48px;
+  height: 4px;
+  background: rgba(16, 32, 43, 0.54);
+  border-radius: 999px;
+  transform-origin: left center;
+}
+
+.transform-gizmo-axis-x {
+  background: #d8564d;
+}
+
+.transform-gizmo-axis-y {
+  background: #2f9f63;
+  transform: rotate(90deg);
+}
+
+.transform-gizmo-handle {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  background: #f8fafc;
+  border: 2px solid #203443;
+  box-shadow: 0 7px 16px rgba(29, 40, 52, 0.24);
+  transform: translate(-50%, -50%);
+}
+
+.transform-gizmo-moveFree,
+.transform-gizmo-rotate {
+  border-radius: 50%;
+}
+
+.transform-gizmo-moveX {
+  border-color: #d8564d;
+}
+
+.transform-gizmo-moveY {
+  border-color: #2f9f63;
+}
+
+.transform-gizmo-rotate {
+  border-color: #2c88d9;
+}
+
+.transform-gizmo-hovered,
+.transform-gizmo-active {
+  background: #f2c14e;
+  border-color: #fff8df;
+}
+
+.transform-gizmo-active {
+  box-shadow: 0 0 0 4px rgba(242, 193, 78, 0.28), 0 10px 20px rgba(29, 40, 52, 0.28);
+}
+
+.transform-gizmo-disabled {
+  opacity: 0.44;
+}
+
+.transform-gizmo-status {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  max-width: min(520px, calc(100% - 36px));
+  padding: 9px 12px;
+  overflow: hidden;
+  color: #10202b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(248, 250, 252, 0.92);
+  border: 1px solid rgba(24, 36, 46, 0.16);
+  border-radius: 6px;
+  box-shadow: 0 10px 24px rgba(29, 40, 52, 0.16);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.transform-state-card {
+  display: grid;
+  gap: 4px;
+  margin: 14px 0 16px;
+  padding: 12px;
+  background: #edf2f6;
+  border: 1px solid #d7dee5;
+  border-radius: 8px;
+}
+
+.transform-state-card strong,
+.transform-state-card span,
+.transform-state-card small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.transform-state-card strong {
+  font-size: 13px;
+}
+
+.transform-state-card span,
+.transform-state-card small {
+  color: #657687;
+  font-size: 12px;
+  font-weight: 800;
 }
 
 .inspector {

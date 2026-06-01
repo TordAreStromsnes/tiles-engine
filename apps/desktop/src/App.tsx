@@ -246,6 +246,71 @@ type SceneValidation = {
   mapCount: number;
 };
 
+type MoveGizmoAxis = "free" | "x" | "y";
+
+type TransformGizmoHandle =
+  | "moveFree"
+  | "moveX"
+  | "moveY"
+  | "rotate"
+  | "scaleNorthWest"
+  | "scaleNorthEast"
+  | "scaleSouthEast"
+  | "scaleSouthWest";
+
+type TransformGizmoPointerPhase = "hover" | "pointerDown" | "drag" | "pointerUp" | "cancel";
+
+type TransformGizmoSnapState = {
+  enabled: boolean;
+  gridSize: number;
+  angleDegrees: number;
+};
+
+type TransformGizmoKeyboardModifiers = {
+  snap: boolean;
+  axisLock: MoveGizmoAxis | null;
+};
+
+type TransformGizmoUxState = {
+  selectionId: string;
+  hoveredHandle: TransformGizmoHandle | null;
+  activeHandle: TransformGizmoHandle | null;
+  snapping: TransformGizmoSnapState;
+  keyboardModifiers: TransformGizmoKeyboardModifiers;
+  errorMessage: string | null;
+};
+
+type TransformSelectionHit = {
+  itemId: string;
+  target: { kind: "sceneEntity"; sceneId: string; entityId: string };
+  bounds: { x: number; y: number; z: number; width: number; height: number };
+};
+
+type TransformSelectionHitResult = {
+  worldPosition: [number, number];
+  primaryHit: TransformSelectionHit | null;
+  candidates: TransformSelectionHit[];
+};
+
+type TransformGizmoPointerRequest = {
+  scene: SceneDocument;
+  selectedEntityId: string | null;
+  state: TransformGizmoUxState;
+  phase: TransformGizmoPointerPhase;
+  pointerScreen: [number, number];
+  surfaceSize: [number, number];
+  snapping: TransformGizmoSnapState;
+  keyboardModifiers: TransformGizmoKeyboardModifiers;
+};
+
+type TransformGizmoPointerResult = {
+  selectedEntityId: string | null;
+  state: TransformGizmoUxState;
+  selectionHit: TransformSelectionHitResult;
+  worldPosition: [number, number];
+  statusMessage: string;
+};
+
 type MenuKind = "title" | "pause" | "settings" | "custom";
 
 type MenuItemKind =
@@ -852,6 +917,28 @@ const fallbackSceneValidation: SceneValidation = {
   mapCount: fallbackScene.mapIds.length,
 };
 
+const sceneComposerTileSize = 48;
+
+const defaultTransformSnapState: TransformGizmoSnapState = {
+  enabled: false,
+  gridSize: 1,
+  angleDegrees: 15,
+};
+
+const emptyTransformModifiers: TransformGizmoKeyboardModifiers = {
+  snap: false,
+  axisLock: null,
+};
+
+const fallbackTransformGizmoState = (selectionId: string): TransformGizmoUxState => ({
+  selectionId,
+  hoveredHandle: null,
+  activeHandle: null,
+  snapping: defaultTransformSnapState,
+  keyboardModifiers: emptyTransformModifiers,
+  errorMessage: null,
+});
+
 const fallbackSaveSlots: SaveSlotList = {
   storagePath: "",
   storageProfile: "playtest",
@@ -1294,6 +1381,10 @@ export function App() {
     useState<ProjectHistoryRestoreResult>(fallbackProjectHistoryRestoreResult);
   const [scene, setScene] = useState<SceneDocument>(fallbackScene);
   const [selectedEntityId, setSelectedEntityId] = useState(fallbackScene.entities[0].id);
+  const [transformGizmoState, setTransformGizmoState] = useState<TransformGizmoUxState>(
+    fallbackTransformGizmoState(fallbackScene.entities[0].id),
+  );
+  const [transformGizmoMessage, setTransformGizmoMessage] = useState("Transform gizmo ready.");
   const [sceneValidation, setSceneValidation] = useState<SceneValidation>(fallbackSceneValidation);
   const [saveSlots, setSaveSlots] = useState<SaveSlotList>(fallbackSaveSlots);
   const [selectedSaveSlotId, setSelectedSaveSlotId] = useState(fallbackSaveSlots.slots[0].slotId);
@@ -1637,6 +1728,16 @@ export function App() {
     [scene.entities, selectedEntityId],
   );
 
+  useEffect(() => {
+    if (!selectedEntity) return;
+
+    setTransformGizmoState((currentState) =>
+      currentState.selectionId === selectedEntity.id
+        ? currentState
+        : fallbackTransformGizmoState(selectedEntity.id),
+    );
+  }, [selectedEntity]);
+
   const selectedMenu = useMemo(
     () => menuSettings.menus.find((menu) => menu.id === selectedMenuId) ?? menuSettings.menus[0],
     [menuSettings.menus, selectedMenuId],
@@ -1871,6 +1972,46 @@ export function App() {
       },
     });
   };
+
+  const handleSceneTransformPointer = useCallback(
+    (phase: TransformGizmoPointerPhase, event: PointerEvent<HTMLDivElement>) => {
+      if (!selectedEntity) return;
+
+      const request = transformPointerRequestFromEvent(
+        phase,
+        event,
+        scene,
+        selectedEntity.id,
+        transformGizmoState,
+      );
+
+      if (!isTauri()) {
+        const result = applyBrowserTransformPointerEvent(request, selectedEntity);
+        setTransformGizmoState(result.state);
+        setTransformGizmoMessage(result.statusMessage);
+        return;
+      }
+
+      invoke<TransformGizmoPointerResult>("handle_transform_gizmo_pointer_event", { request })
+        .then((result) => {
+          if (result.selectedEntityId) {
+            setSelectedEntityId(result.selectedEntityId);
+          }
+          setTransformGizmoState(result.state);
+          setTransformGizmoMessage(result.statusMessage);
+        })
+        .catch((error) => {
+          setTransformGizmoState((currentState) => ({
+            ...currentState,
+            activeHandle: null,
+            hoveredHandle: null,
+            errorMessage: String(error),
+          }));
+          setTransformGizmoMessage(String(error));
+        });
+    },
+    [scene, selectedEntity, transformGizmoState],
+  );
 
   const updateMenuSettingsDocument = (changes: Partial<MenuSettingsDocument>) => {
     setMenuSettings((currentSettings) => ({ ...currentSettings, ...changes }));
@@ -2382,7 +2523,11 @@ export function App() {
             ) : activePanel === "Scene" ? (
               <SceneComposerViewport
                 entities={scene.entities}
+                selectedEntity={selectedEntity}
                 selectedEntityId={selectedEntity?.id}
+                transformState={transformGizmoState}
+                transformStatusMessage={transformGizmoMessage}
+                onPointerEvent={handleSceneTransformPointer}
                 onSelectEntity={setSelectedEntityId}
               />
             ) : (
@@ -2494,6 +2639,8 @@ export function App() {
               <SceneComposerInspector
                 entity={selectedEntity}
                 scene={scene}
+                transformState={transformGizmoState}
+                transformStatusMessage={transformGizmoMessage}
                 validation={sceneValidation}
                 onSelectEntity={setSelectedEntityId}
                 onUpdateEntity={updateSelectedEntity}
@@ -2517,7 +2664,14 @@ export function App() {
 
 type SceneComposerViewportProps = {
   entities: SceneEntity[];
+  selectedEntity?: SceneEntity;
   selectedEntityId?: string;
+  transformState: TransformGizmoUxState;
+  transformStatusMessage: string;
+  onPointerEvent: (
+    phase: TransformGizmoPointerPhase,
+    event: PointerEvent<HTMLDivElement>,
+  ) => void;
   onSelectEntity: (entityId: string) => void;
 };
 
@@ -2525,6 +2679,130 @@ type SaveSlotsViewportProps = {
   slots: SaveSlotMetadata[];
   selectedSlotId: string;
 };
+
+function transformPointerRequestFromEvent(
+  phase: TransformGizmoPointerPhase,
+  event: PointerEvent<HTMLDivElement>,
+  scene: SceneDocument,
+  selectedEntityId: string,
+  state: TransformGizmoUxState,
+): TransformGizmoPointerRequest {
+  const rect = event.currentTarget.getBoundingClientRect();
+  const width = Math.max(rect.width, 1);
+  const height = Math.max(rect.height, 1);
+  const localX = event.clientX - rect.left;
+  const localY = event.clientY - rect.top;
+
+  return {
+    scene,
+    selectedEntityId,
+    state,
+    phase,
+    pointerScreen: [localX, height - localY],
+    surfaceSize: [width, height],
+    snapping: {
+      enabled: event.shiftKey,
+      gridSize: 1,
+      angleDegrees: 15,
+    },
+    keyboardModifiers: {
+      snap: event.shiftKey,
+      axisLock: axisLockFromPointerEvent(event),
+    },
+  };
+}
+
+function axisLockFromPointerEvent(event: PointerEvent<HTMLDivElement>): MoveGizmoAxis | null {
+  if (event.altKey) return "x";
+  if (event.ctrlKey || event.metaKey) return "y";
+  return null;
+}
+
+function applyBrowserTransformPointerEvent(
+  request: TransformGizmoPointerRequest,
+  selectedEntity: SceneEntity,
+): Pick<TransformGizmoPointerResult, "state" | "statusMessage"> {
+  const worldPosition: [number, number] = [
+    request.pointerScreen[0] / sceneComposerTileSize,
+    (request.surfaceSize[1] - request.pointerScreen[1]) / sceneComposerTileSize,
+  ];
+  const handle = browserTransformHandle(worldPosition, selectedEntity);
+  const state: TransformGizmoUxState = {
+    ...request.state,
+    snapping: request.snapping,
+    keyboardModifiers: request.keyboardModifiers,
+    errorMessage: null,
+  };
+
+  if (request.phase === "hover" && !state.activeHandle) {
+    state.hoveredHandle = handle;
+  } else if (request.phase === "pointerDown") {
+    state.hoveredHandle = handle;
+    state.activeHandle = handle;
+  } else if (request.phase === "drag") {
+    state.hoveredHandle = handle;
+  } else if (request.phase === "pointerUp") {
+    state.hoveredHandle = handle;
+    state.activeHandle = null;
+  } else if (request.phase === "cancel") {
+    state.hoveredHandle = null;
+    state.activeHandle = null;
+  }
+
+  return {
+    state,
+    statusMessage: transformStatusMessage(state, request.phase),
+  };
+}
+
+function browserTransformHandle(
+  worldPosition: [number, number],
+  entity: SceneEntity,
+): TransformGizmoHandle | null {
+  const dx = worldPosition[0] - entity.position.x;
+  const dy = worldPosition[1] - entity.position.y;
+  const distanceSquared = dx * dx + dy * dy;
+
+  if (distanceSquared <= 0.35 * 0.35) return "moveFree";
+  if (Math.abs(dy) <= 0.22 && dx >= 0.35 && dx <= 1.22) return "moveX";
+  if (Math.abs(dx) <= 0.22 && dy >= 0.35 && dy <= 1.22) return "moveY";
+  if (Math.abs(dx) <= 0.28 && Math.abs(dy - 1.22) <= 0.28) return "rotate";
+  if (Math.abs(dx + 0.5) <= 0.28 && Math.abs(dy - 0.5) <= 0.28) {
+    return "scaleNorthWest";
+  }
+  if (Math.abs(dx - 0.5) <= 0.28 && Math.abs(dy - 0.5) <= 0.28) {
+    return "scaleNorthEast";
+  }
+  if (Math.abs(dx - 0.5) <= 0.28 && Math.abs(dy + 0.5) <= 0.28) {
+    return "scaleSouthEast";
+  }
+  if (Math.abs(dx + 0.5) <= 0.28 && Math.abs(dy + 0.5) <= 0.28) {
+    return "scaleSouthWest";
+  }
+
+  return null;
+}
+
+function transformStatusMessage(
+  state: TransformGizmoUxState,
+  phase: TransformGizmoPointerPhase,
+) {
+  const active = state.activeHandle ? `Dragging ${transformHandleLabel(state.activeHandle)}` : null;
+  const hover = state.hoveredHandle
+    ? `Ready to drag ${transformHandleLabel(state.hoveredHandle)}`
+    : null;
+  const interaction =
+    phase === "cancel" ? "Transform drag cancelled" : active ?? hover ?? "Transform gizmo ready";
+  const snap =
+    state.snapping.enabled || state.keyboardModifiers.snap
+      ? `Snapping grid ${state.snapping.gridSize.toFixed(2)}, angle ${state.snapping.angleDegrees.toFixed(1)} deg.`
+      : "Snapping off.";
+  const axis = state.keyboardModifiers.axisLock
+    ? `Axis lock ${state.keyboardModifiers.axisLock.toUpperCase()}.`
+    : "Axis lock off.";
+
+  return `${interaction}. ${snap} ${axis}`;
+}
 
 function SaveSlotsViewport({ slots, selectedSlotId }: SaveSlotsViewportProps) {
   return (
@@ -2713,11 +2991,42 @@ function ProjectTemplateViewport({
 
 function SceneComposerViewport({
   entities,
+  selectedEntity,
   selectedEntityId,
+  transformState,
+  transformStatusMessage,
+  onPointerEvent,
   onSelectEntity,
 }: SceneComposerViewportProps) {
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    onPointerEvent("pointerDown", event);
+  };
+  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    onPointerEvent("pointerUp", event);
+  };
+  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    onPointerEvent("cancel", event);
+  };
+
   return (
-    <div className="scene-composer-canvas" aria-label="Scene composer placement preview">
+    <div
+      className="scene-composer-canvas"
+      aria-label="Scene composer placement preview"
+      onPointerCancel={handlePointerCancel}
+      onPointerDown={handlePointerDown}
+      onPointerLeave={(event) => onPointerEvent("cancel", event)}
+      onPointerMove={(event) =>
+        onPointerEvent(transformState.activeHandle ? "drag" : "hover", event)
+      }
+      onPointerUp={handlePointerUp}
+    >
       {entities.map((entity) => (
         <button
           className={
@@ -2737,8 +3046,84 @@ function SceneComposerViewport({
           {entityGlyph(entity)}
         </button>
       ))}
+      {selectedEntity ? (
+        <TransformGizmoOverlay entity={selectedEntity} state={transformState} />
+      ) : null}
+      <div className="transform-gizmo-status" aria-live="polite">
+        {transformStatusMessage}
+      </div>
     </div>
   );
+}
+
+type TransformGizmoOverlayProps = {
+  entity: SceneEntity;
+  state: TransformGizmoUxState;
+};
+
+function TransformGizmoOverlay({ entity, state }: TransformGizmoOverlayProps) {
+  const x = entity.position.x * sceneComposerTileSize;
+  const y = entity.position.y * sceneComposerTileSize;
+
+  return (
+    <div className="transform-gizmo-layer" aria-hidden="true">
+      <div
+        className={`transform-gizmo-axis transform-gizmo-axis-x ${transformHandleClass(state, "moveX")}`}
+        style={{ left: `${x}px`, top: `${y}px` }}
+      />
+      <div
+        className={`transform-gizmo-axis transform-gizmo-axis-y ${transformHandleClass(state, "moveY")}`}
+        style={{ left: `${x}px`, top: `${y}px` }}
+      />
+      {transformHandlePoints(entity).map((handle) => (
+        <div
+          className={`transform-gizmo-handle transform-gizmo-${handle.id} ${transformHandleClass(state, handle.id)}`}
+          key={handle.id}
+          style={{ left: `${handle.x}px`, top: `${handle.y}px` }}
+          title={transformHandleLabel(handle.id)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function transformHandlePoints(entity: SceneEntity) {
+  const x = entity.position.x * sceneComposerTileSize;
+  const y = entity.position.y * sceneComposerTileSize;
+  const half = sceneComposerTileSize * 0.5;
+
+  return [
+    { id: "moveFree" as const, x, y },
+    { id: "moveX" as const, x: x + sceneComposerTileSize, y },
+    { id: "moveY" as const, x, y: y + sceneComposerTileSize },
+    { id: "scaleNorthWest" as const, x: x - half, y: y + half },
+    { id: "scaleNorthEast" as const, x: x + half, y: y + half },
+    { id: "scaleSouthEast" as const, x: x + half, y: y - half },
+    { id: "scaleSouthWest" as const, x: x - half, y: y - half },
+    { id: "rotate" as const, x, y: y + sceneComposerTileSize * 1.22 },
+  ];
+}
+
+function transformHandleClass(state: TransformGizmoUxState, handle: TransformGizmoHandle) {
+  if (state.errorMessage) return "transform-gizmo-disabled";
+  if (state.activeHandle === handle) return "transform-gizmo-active";
+  if (state.hoveredHandle === handle) return "transform-gizmo-hovered";
+  return "transform-gizmo-resting";
+}
+
+function transformHandleLabel(handle: TransformGizmoHandle) {
+  const labels: Record<TransformGizmoHandle, string> = {
+    moveFree: "Move",
+    moveX: "Move X",
+    moveY: "Move Y",
+    rotate: "Rotate",
+    scaleNorthWest: "Scale north west",
+    scaleNorthEast: "Scale north east",
+    scaleSouthEast: "Scale south east",
+    scaleSouthWest: "Scale south west",
+  };
+
+  return labels[handle];
 }
 
 type AssetImportViewportProps = {
@@ -3608,6 +3993,8 @@ function NumberField({ disabled = false, label, min, value, onChange }: NumberFi
 type SceneComposerInspectorProps = {
   scene: SceneDocument;
   entity: SceneEntity;
+  transformState: TransformGizmoUxState;
+  transformStatusMessage: string;
   validation: SceneValidation;
   onSelectEntity: (entityId: string) => void;
   onUpdateEntity: (changes: Partial<SceneEntity>) => void;
@@ -4799,6 +5186,8 @@ function SettingControlEditor({ groupId, setting, onUpdate }: SettingControlEdit
 function SceneComposerInspector({
   scene,
   entity,
+  transformState,
+  transformStatusMessage,
   validation,
   onSelectEntity,
   onUpdateEntity,
@@ -4811,6 +5200,17 @@ function SceneComposerInspector({
         <span>
           {validation.message} {validation.entityCount} entities, {validation.mapCount} maps.
         </span>
+      </div>
+
+      <div className="transform-state-card">
+        <strong>{transformStatusMessage}</strong>
+        <span>
+          Hover {transformState.hoveredHandle ?? "-"} · Active {transformState.activeHandle ?? "-"}
+        </span>
+        <small>
+          {transformState.keyboardModifiers.snap ? "Snap" : "No snap"} · Axis{" "}
+          {transformState.keyboardModifiers.axisLock ?? "-"}
+        </small>
       </div>
 
       <div className="entity-list" aria-label="Scene entities">

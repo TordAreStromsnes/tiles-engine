@@ -98,6 +98,8 @@ Rotated line overlays are described in
 [rotated-overlay-line-primitives-mvp.md](rotated-overlay-line-primitives-mvp.md).
 The move-only transform gizmo prototype is described in
 [transform-gizmo-overlay-prototype.md](transform-gizmo-overlay-prototype.md).
+The first pointer event bridge for scene transform handles is described in
+[transform-gizmo-pointer-events-mvp.md](transform-gizmo-pointer-events-mvp.md).
 
 `PreviewSnapshot` also carries renderer-facing lighting data. Native preview
 draws a temporary lighting debug pass between scene sprites and editor overlays,
@@ -113,4 +115,5 @@ documented in
 - No packed-atlas edge extrusion for linear filtering yet.
 - No clipping, blend modes, or material flags yet.
 - No final GPU light-mask, shadow, or shader lighting pass yet.
-- No full selection UI, pointer input wiring, or polished gizmo editing yet.
+- No final transform application, accessibility pass, or polished gizmo editing
+  yet.
