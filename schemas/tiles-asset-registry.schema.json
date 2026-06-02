@@ -263,6 +263,9 @@
         "rect": {
           "$ref": "#/$defs/pixelRect"
         },
+        "pivot": {
+          "$ref": "#/$defs/point2"
+        },
         "tags": {
           "$ref": "#/$defs/tags"
         }
@@ -288,6 +291,19 @@
         "height": {
           "type": "integer",
           "minimum": 1
+        }
+      }
+    },
+    "point2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
         }
       }
     },

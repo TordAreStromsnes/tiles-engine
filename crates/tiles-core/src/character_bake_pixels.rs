@@ -317,6 +317,7 @@ pub fn baked_character_registry_entry(
             .map(|frame| SpriteRegistryFrame {
                 id: frame.id.clone(),
                 rect: frame.rect,
+                pivot: None,
                 tags: vec![direction_tag(frame)],
             })
             .collect(),

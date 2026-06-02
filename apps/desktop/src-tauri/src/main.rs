@@ -1897,6 +1897,7 @@ fn sprite_import_registry_entry(
                 width: metadata.size.width,
                 height: metadata.size.height,
             },
+            pivot: None,
             tags: vec!["default".to_string()],
         }],
     });

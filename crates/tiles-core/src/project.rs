@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::assets::PixelRect;
+use crate::assets::{PixelRect, Point2};
 
 pub const PROJECT_FORMAT_VERSION: u32 = 0;
 pub const PROJECT_FOLDER_EXTENSION: &str = "tilesproj";
@@ -19,7 +19,7 @@ pub const SCENES_DIR: &str = "scenes";
 pub const RULES_DIR: &str = "rules";
 pub const EXPORTS_DIR: &str = "exports";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TilesProject {
     pub manifest: ProjectManifest,
@@ -78,14 +78,14 @@ pub enum GameTypeTarget {
     TwoPointFiveDPlanned,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetRegistry {
     pub schema_version: u32,
     pub assets: Vec<AssetRegistryEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetRegistryEntry {
     pub id: String,
@@ -207,7 +207,7 @@ impl AssetLicenseStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpriteRegistrySource {
     pub source_type: SpriteRegistrySourceType,
@@ -246,11 +246,13 @@ pub struct SpriteSheetGrid {
     pub spacing_y: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpriteRegistryFrame {
     pub id: String,
     pub rect: PixelRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<Point2>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -359,6 +361,10 @@ pub enum ProjectValidationError {
         frame_id: String,
     },
     InvalidSpriteFrameRect {
+        id: String,
+        frame_id: String,
+    },
+    InvalidSpriteFramePivot {
         id: String,
         frame_id: String,
     },
@@ -474,6 +480,10 @@ impl fmt::Display for ProjectValidationError {
             Self::InvalidSpriteFrameRect { id, frame_id } => write!(
                 formatter,
                 "asset `{id}` sprite frame `{frame_id}` must have positive size"
+            ),
+            Self::InvalidSpriteFramePivot { id, frame_id } => write!(
+                formatter,
+                "asset `{id}` sprite frame `{frame_id}` pivot must contain finite coordinates"
             ),
             Self::EmptySpriteFrameTag { id, frame_id } => write!(
                 formatter,
@@ -875,6 +885,16 @@ impl SpriteRegistrySource {
                 });
             }
 
+            if frame
+                .pivot
+                .is_some_and(|pivot| !pivot.x.is_finite() || !pivot.y.is_finite())
+            {
+                return Err(ProjectValidationError::InvalidSpriteFramePivot {
+                    id: asset_id.to_string(),
+                    frame_id: frame.id.clone(),
+                });
+            }
+
             validate_sprite_frame_tags(asset_id, &frame.id, &frame.tags)?;
         }
 
@@ -947,6 +967,7 @@ impl SpriteRegistrySource {
                 frames.push(SpriteRegistryFrame {
                     id: format!("grid.r{row}.c{column}"),
                     rect: grid.rect_for_cell(column, row)?,
+                    pivot: None,
                     tags: vec![
                         format!("row:{row}"),
                         format!("column:{column}"),
@@ -1268,6 +1289,7 @@ mod tests {
                         width: 32,
                         height: 32,
                     },
+                    pivot: Some(Point2 { x: 16.0, y: 28.0 }),
                     tags: vec!["front".to_string(), "idle".to_string()],
                 },
                 SpriteRegistryFrame {
@@ -1278,6 +1300,7 @@ mod tests {
                         width: 32,
                         height: 32,
                     },
+                    pivot: Some(Point2 { x: 16.0, y: 28.0 }),
                     tags: vec!["back".to_string(), "idle".to_string()],
                 },
             ],
@@ -1307,6 +1330,14 @@ mod tests {
                 .frames
                 .len(),
             2
+        );
+        assert_eq!(
+            loaded
+                .sprite_source
+                .as_ref()
+                .and_then(|source| source.frames.first())
+                .and_then(|frame| frame.pivot),
+            Some(Point2 { x: 16.0, y: 28.0 })
         );
     }
 
@@ -1350,6 +1381,14 @@ mod tests {
                 .as_ref()
                 .map(|source| source.frames.len()),
             Some(1)
+        );
+        assert_eq!(
+            single_image
+                .sprite_source
+                .as_ref()
+                .and_then(|source| source.frames.first())
+                .and_then(|frame| frame.pivot),
+            Some(Point2 { x: 16.0, y: 44.0 })
         );
 
         assert_eq!(sprite_sheet.kind, AssetKind::SpriteSource);
@@ -1452,6 +1491,7 @@ mod tests {
                         width: 32,
                         height: 32,
                     },
+                    pivot: None,
                     tags: Vec::new(),
                 },
                 SpriteRegistryFrame {
@@ -1462,6 +1502,7 @@ mod tests {
                         width: 32,
                         height: 32,
                     },
+                    pivot: None,
                     tags: Vec::new(),
                 },
             ],
@@ -1472,6 +1513,46 @@ mod tests {
         assert!(matches!(
             result,
             Err(ProjectValidationError::DuplicateSpriteFrameId { id, frame_id })
+                if id == "sprite.hero.sheet" && frame_id == "idle.0"
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_non_finite_sprite_frame_pivot() {
+        let mut entry = AssetRegistryEntry::new(
+            "sprite.hero.sheet",
+            "Hero Sheet",
+            AssetKind::SpriteSource,
+            "assets/sprites/hero.png",
+            Vec::new(),
+        );
+        entry.sprite_source = Some(SpriteRegistrySource {
+            source_type: SpriteRegistrySourceType::SpriteSheet,
+            path: "assets/sprites/hero.png".to_string(),
+            width: Some(32),
+            height: Some(32),
+            grid: None,
+            frames: vec![SpriteRegistryFrame {
+                id: "idle.0".to_string(),
+                rect: PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 32,
+                    height: 32,
+                },
+                pivot: Some(Point2 {
+                    x: f32::NAN,
+                    y: 16.0,
+                }),
+                tags: Vec::new(),
+            }],
+        });
+
+        let result = entry.validate();
+
+        assert!(matches!(
+            result,
+            Err(ProjectValidationError::InvalidSpriteFramePivot { id, frame_id })
                 if id == "sprite.hero.sheet" && frame_id == "idle.0"
         ));
     }
