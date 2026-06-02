@@ -27,7 +27,7 @@ The manifest contains:
 - resolved palette bindings
 - placeholder frame rectangles
 - optional event markers and named boxes copied from animation timelines
-- warnings from forced or incomplete attachment metadata
+- warnings from recipes and forced or incomplete attachment metadata
 
 ## Diagnostics
 

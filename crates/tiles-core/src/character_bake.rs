@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     animation::{AnimationNamedBox, AnimationTimelineEvent},
     assets::PixelRect,
-    humanoid_recipe::{HumanoidBakedOutputRef, HumanoidCharacterRecipe, HumanoidRecipeDirection},
+    humanoid_recipe::{
+        HumanoidBakedOutputRef, HumanoidCharacterRecipe, HumanoidRecipeDirection,
+        HumanoidRecipeWarning,
+    },
     palette_slots::ResolvedPaletteSlot,
     semantic_attachment::{SemanticAttachmentDefinition, SemanticAttachmentWarning},
     semantic_rig::SemanticRig,
@@ -129,6 +132,13 @@ pub fn build_character_bake_manifest(
     }
 
     validate_recipe_parts_have_rig_slots(request, &mut diagnostics);
+    diagnostics.extend(
+        request
+            .recipe
+            .warnings
+            .iter()
+            .map(warning_diagnostic_from_recipe_warning),
+    );
     resolve_attachment_compatibility(request, &mut diagnostics);
 
     let attachment_ids = request
@@ -316,6 +326,39 @@ fn warning_diagnostic_from_attachment_warning(
     }
 }
 
+fn warning_diagnostic_from_recipe_warning(
+    warning: &HumanoidRecipeWarning,
+) -> CharacterBakeDiagnostic {
+    let mut context = Vec::new();
+
+    if let Some(part_slot) = warning.part_slot {
+        context.push(format!("slot {}", part_slot.as_str()));
+    }
+
+    if let Some(direction) = warning.direction {
+        context.push(format!("direction {}", direction_id(direction)));
+    }
+
+    if warning.force_use {
+        context.push("force-use".to_string());
+    }
+
+    CharacterBakeDiagnostic {
+        code: warning.code.clone(),
+        severity: CharacterBakeDiagnosticSeverity::Warning,
+        message: if context.is_empty() {
+            warning.message.clone()
+        } else {
+            format!("{} ({})", warning.message, context.join(", "))
+        },
+        source_id: warning.part_asset_id.clone().or_else(|| {
+            warning
+                .part_slot
+                .map(|part_slot| part_slot.as_str().to_string())
+        }),
+    }
+}
+
 fn error(code: &str, message: String, source_id: Option<String>) -> CharacterBakeDiagnostic {
     error_diagnostic(code, message, source_id)
 }
@@ -373,6 +416,22 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.code == "hand-anchor-required"));
+    }
+
+    #[test]
+    fn bake_manifest_preserves_recipe_warnings() {
+        let manifest = sample_character_bake_manifest();
+        let warning = manifest
+            .warnings
+            .iter()
+            .find(|warning| warning.code == "top-down-needs-review")
+            .expect("recipe warning should be preserved in the manifest");
+
+        assert_eq!(
+            warning.source_id.as_deref(),
+            Some("sprite.part.humanoid.body.average")
+        );
+        assert!(warning.message.contains("force-use"));
     }
 
     #[test]
