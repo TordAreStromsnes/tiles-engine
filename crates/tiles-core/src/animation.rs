@@ -576,6 +576,14 @@ pub fn sample_humanoid_attack_clip() -> AnimationClip {
             Some(serde_json::json!({ "interactionId": "interaction.weapon.slash" })),
         ),
     ];
+    if let Some(body_hurtbox) = recover
+        .named_boxes
+        .iter_mut()
+        .find(|named_box| named_box.box_type == "bodyHurtbox")
+    {
+        body_hurtbox.rect.y = 9.0;
+        body_hurtbox.rect.height = 33.0;
+    }
     recover.event_ids = vec!["attack.window.end".to_string()];
 
     AnimationClip {
@@ -1210,10 +1218,15 @@ mod tests {
         assert!(cardinal_views_present(&walk));
         assert!(has_body_part_pose(&idle, "body"));
         assert!(has_body_part_pose(&walk, "body"));
-        assert!(attack.view_tracks[0].frames[0]
-            .named_boxes
-            .iter()
-            .any(|named_box| named_box.box_type == "weaponHitbox"));
+        assert!(has_event_type(&walk, "footstep"));
+        assert!(has_named_box(&walk, "footContactArea"));
+        assert!(has_event_type(&attack, "attackWindowStart"));
+        assert!(has_event_type(&attack, "attackWindowEnd"));
+        assert!(has_event_type(&attack, "spawnParticle"));
+        assert!(has_event_type(&attack, "playSound"));
+        assert!(has_event_type(&attack, "emitInteraction"));
+        assert!(has_named_box(&attack, "weaponHitbox"));
+        assert!(has_named_box(&attack, "interactionBox"));
     }
 
     #[test]
@@ -1279,6 +1292,19 @@ mod tests {
             .named_boxes
             .iter()
             .any(|named_box| named_box.box_type == "weaponHitbox"));
+        assert!(first_frame
+            .named_boxes
+            .iter()
+            .any(|named_box| named_box.box_type == "interactionBox"));
+
+        let body_hurtboxes = clip.view_tracks[0]
+            .frames
+            .iter()
+            .flat_map(|frame| frame.named_boxes.iter())
+            .filter(|named_box| named_box.box_type == "bodyHurtbox")
+            .collect::<Vec<_>>();
+        assert!(body_hurtboxes.len() >= 2);
+        assert_ne!(body_hurtboxes[0].rect, body_hurtboxes[1].rect);
     }
 
     #[test]
@@ -1427,5 +1453,21 @@ mod tests {
             .flat_map(|track| track.frames.iter())
             .flat_map(|frame| frame.body_part_poses.iter())
             .any(|pose| pose.part_id == part_id)
+    }
+
+    fn has_event_type(clip: &AnimationClip, event_type: &str) -> bool {
+        clip.view_tracks
+            .iter()
+            .flat_map(|track| track.frames.iter())
+            .flat_map(|frame| frame.event_markers.iter())
+            .any(|event| event.event_type == event_type)
+    }
+
+    fn has_named_box(clip: &AnimationClip, box_type: &str) -> bool {
+        clip.view_tracks
+            .iter()
+            .flat_map(|track| track.frames.iter())
+            .flat_map(|frame| frame.named_boxes.iter())
+            .any(|named_box| named_box.box_type == box_type)
     }
 }

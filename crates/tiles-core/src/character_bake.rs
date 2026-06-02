@@ -490,11 +490,16 @@ mod tests {
         assert!(manifest.frames[0]
             .event_markers
             .iter()
-            .any(|event| event.event_type == "footstep"));
+            .any(|event| event.event_type == "footstep"
+                && event.target_id.as_deref() == Some("footContactArea")));
         assert!(manifest.frames[0]
             .named_boxes
             .iter()
             .any(|named_box| named_box.box_type == "footContactArea"));
+        assert!(manifest.frames[0]
+            .named_boxes
+            .iter()
+            .any(|named_box| named_box.box_type == "bodyHurtbox"));
     }
 
     #[test]
