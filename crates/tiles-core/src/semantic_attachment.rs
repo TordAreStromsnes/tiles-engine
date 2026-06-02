@@ -495,6 +495,8 @@ fn direction_offset(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use serde_json::Value;
 
     use super::*;
@@ -535,6 +537,25 @@ mod tests {
     }
 
     #[test]
+    fn warn_and_allow_without_force_reports_failure_with_warnings() {
+        let attachment = sample_shirt_attachment();
+
+        let report = attachment.compatibility_for("dragon", HumanoidPartSlot::Equipment, false);
+
+        assert!(!report.ok);
+        assert!(!report.forced);
+        assert_eq!(report.warnings.len(), 2);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "body-plan-mismatch"));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "target-slot-mismatch"));
+    }
+
+    #[test]
     fn forced_incompatible_attachment_reports_warnings() {
         let attachment = sample_shirt_attachment();
 
@@ -555,6 +576,25 @@ mod tests {
         assert!(!report.ok);
         assert!(!report.forced);
         assert_eq!(report.warnings.len(), 2);
+    }
+
+    #[test]
+    fn sample_set_includes_clothing_and_equipment_records() {
+        let attachments = sample_semantic_attachment_definitions();
+        let ids = attachments
+            .iter()
+            .map(|attachment| attachment.id.as_str())
+            .collect::<HashSet<_>>();
+
+        assert!(ids.contains("attachment.shirt.basic"));
+        assert!(ids.contains("attachment.boots.simple"));
+        assert!(ids.contains("attachment.item.lantern"));
+        assert!(attachments
+            .iter()
+            .any(|attachment| attachment.kind == SemanticAttachmentKind::Clothing));
+        assert!(attachments
+            .iter()
+            .any(|attachment| attachment.kind == SemanticAttachmentKind::Equipment));
     }
 
     #[test]
