@@ -3267,10 +3267,17 @@ function AssetImportViewport({
                         <span>{asset.id}</span>
                         <small>{asset.source}</small>
                       </span>
-                      <span
-                        className={`asset-license-pill asset-license-${assetLicenseStatus(asset)}`}
-                      >
-                        {licenseStatusLabel(asset.licenseStatus)}
+                      <span className="asset-library-status-stack">
+                        <span
+                          className={`asset-license-pill asset-license-${assetLicenseStatus(asset)}`}
+                        >
+                          {licenseStatusLabel(asset.licenseStatus)}
+                        </span>
+                        <span
+                          className={`asset-license-pill asset-license-${assetProvenanceStatus(asset)}`}
+                        >
+                          {assetProvenanceStatusLabel(asset)}
+                        </span>
                       </span>
                     </button>
                   ))}
@@ -6347,6 +6354,14 @@ function assetKindInitials(kind: AssetRegistryEntry["kind"]) {
 
 function assetLicenseStatus(asset: AssetRegistryEntry) {
   return asset.licenseStatus ?? "unknown";
+}
+
+function assetProvenanceStatus(asset: AssetRegistryEntry) {
+  return asset.provenance ? "complete" : "incomplete";
+}
+
+function assetProvenanceStatusLabel(asset: AssetRegistryEntry) {
+  return asset.provenance ? "Provenance" : "No provenance";
 }
 
 function licenseStatusLabel(status: AssetRegistryEntry["licenseStatus"]) {

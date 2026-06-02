@@ -494,6 +494,17 @@ h1 {
   white-space: nowrap;
 }
 
+.asset-library-status-stack {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+  min-width: 104px;
+}
+
+.asset-library-status-stack .asset-license-pill {
+  min-width: 104px;
+}
+
 .project-template-row .asset-library-row-main small {
   overflow: visible;
   line-height: 1.35;
