@@ -1221,4 +1221,83 @@ mod tests {
             .validate()
             .expect("same variable id should be allowed in a different scope");
     }
+
+    #[test]
+    fn validation_allows_actions_across_all_variable_scopes() {
+        let mut document = sample_trigger_action_document();
+        document.variables.extend([
+            variable(
+                "flag.introSeen",
+                "Intro Seen",
+                VariableScope::Global,
+                VariableValueType::Boolean,
+                VariableValue::Boolean { value: false },
+            ),
+            variable(
+                "state.season",
+                "World Season",
+                VariableScope::World {
+                    world_id: "world.starter-village".to_string(),
+                },
+                VariableValueType::Text,
+                VariableValue::Text {
+                    value: "spring".to_string(),
+                },
+            ),
+            variable(
+                "flag.guideBusy",
+                "Guide Busy",
+                VariableScope::Entity {
+                    entity_id: "entity.npc.guide".to_string(),
+                },
+                VariableValueType::Boolean,
+                VariableValue::Boolean { value: false },
+            ),
+        ]);
+        document.actions.extend([
+            action(
+                "action.scope.global",
+                "Set Global Intro Seen",
+                TriggerActionKind::SetVariable {
+                    variable: variable_ref("flag.introSeen", VariableScope::Global),
+                    value: VariableValue::Boolean { value: true },
+                },
+                ActionPersistenceMode::Persistent,
+            ),
+            action(
+                "action.scope.world",
+                "Set World Season",
+                TriggerActionKind::SetVariable {
+                    variable: variable_ref(
+                        "state.season",
+                        VariableScope::World {
+                            world_id: "world.starter-village".to_string(),
+                        },
+                    ),
+                    value: VariableValue::Text {
+                        value: "summer".to_string(),
+                    },
+                },
+                ActionPersistenceMode::Persistent,
+            ),
+            action(
+                "action.scope.entity",
+                "Set Guide Busy",
+                TriggerActionKind::SetVariable {
+                    variable: variable_ref(
+                        "flag.guideBusy",
+                        VariableScope::Entity {
+                            entity_id: "entity.npc.guide".to_string(),
+                        },
+                    ),
+                    value: VariableValue::Boolean { value: true },
+                },
+                ActionPersistenceMode::Session,
+            ),
+        ]);
+
+        document
+            .validate()
+            .expect("all variable scopes should validate when declared");
+    }
 }
