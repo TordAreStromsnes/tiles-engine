@@ -702,6 +702,14 @@ mod tests {
                     && result.state.layer_id == "decor"
                     && result.state.opacity == 0.25
         )));
+        assert!(evaluation.outputs.iter().any(|output| matches!(
+            output,
+            RuntimeDomainActionOutput::SetLayer { result, .. }
+                if result.state.map_id == "map.village"
+                    && result.state.layer_id == "overlays"
+                    && !result.state.visible
+                    && result.state.persistence == RuntimeLayerPersistenceMode::Session
+        )));
     }
 
     #[test]

@@ -71,9 +71,9 @@ V0 covers the MVP primitives:
 - `setLayerOpacity`
 
 Layer actions are included because gameplay triggers and editor settings both
-need to affect map layers. The roof opacity sample represents the top-down use
-case where entering a building area can fade a roof layer instead of switching
-maps.
+need to affect map layers. The roof layer sample represents the top-down use
+case where entering a building area can fade a roof layer and hide an overlay
+layer instead of switching maps.
 
 `giveItem` is intentionally a placeholder action until inventory exists. The
 runtime evaluator preserves it as a structured output and diagnostic instead of

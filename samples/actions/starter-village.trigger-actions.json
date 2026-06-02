@@ -101,7 +101,7 @@
           "areaId": "area.house-roof"
         }
       },
-      "actionIds": ["action.layer.roofOpacity"],
+      "actionIds": ["action.layer.roofOpacity", "action.layer.hideOverlay"],
       "tags": []
     }
   ],
@@ -233,6 +233,25 @@
         "persistence": "temporary",
         "undoGroupId": "logic.starter-village",
         "historyLabel": "Fade Roof Layer"
+      },
+      "tags": []
+    },
+    {
+      "id": "action.layer.hideOverlay",
+      "name": "Hide Overlay Layer",
+      "action": {
+        "kind": "setLayerVisibility",
+        "data": {
+          "mapId": "map.village",
+          "layerId": "overlays",
+          "visible": false
+        }
+      },
+      "metadata": {
+        "reversible": true,
+        "persistence": "session",
+        "undoGroupId": "logic.starter-village",
+        "historyLabel": "Hide Overlay Layer"
       },
       "tags": []
     }
