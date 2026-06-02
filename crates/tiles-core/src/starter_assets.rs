@@ -3,6 +3,7 @@ use std::{collections::HashMap, error::Error, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    animation::{sample_humanoid_walk_clip, AnimationClipSource},
     character_bake_pixels::{encode_rgba_png, Rgba8},
     project::{
         AssetFileRef, AssetFileRole, AssetKind, AssetProvenance, AssetRegistryEntry,
@@ -90,6 +91,7 @@ pub struct StarterInteractionHint {
 pub enum StarterAssetGenerationError {
     InvalidTerrainRecipe(String),
     InvalidCharacterRecipe(String),
+    InvalidGeneratedAnimation(String),
     PngEncode(String),
     JsonEncode(String),
 }
@@ -107,6 +109,12 @@ impl fmt::Display for StarterAssetGenerationError {
                 write!(
                     formatter,
                     "character starter generator recipe is invalid: {reason}"
+                )
+            }
+            Self::InvalidGeneratedAnimation(reason) => {
+                write!(
+                    formatter,
+                    "generated starter animation is invalid: {reason}"
                 )
             }
             Self::PngEncode(reason) => write!(formatter, "failed to encode starter PNG: {reason}"),
@@ -515,6 +523,62 @@ fn add_placeholder_character_asset(
             })
             .collect(),
     });
+
+    project.asset_registry.assets.push(entry);
+
+    add_placeholder_character_animation_asset(recipe, recipe_path, project, files)?;
+    Ok(())
+}
+
+fn add_placeholder_character_animation_asset(
+    recipe: &StarterGeneratorRecipe,
+    recipe_path: &str,
+    project: &mut TilesProject,
+    files: &mut Vec<GeneratedStarterAssetFile>,
+) -> Result<(), StarterAssetGenerationError> {
+    let animation_path = "animations/generated-hero-walk.animation.json";
+    let mut clip = sample_humanoid_walk_clip();
+    clip.id = "animation.hero.generated-walk-placeholder".to_string();
+    clip.name = "Generated Hero Walk Placeholder".to_string();
+    clip.target.asset_id = "sprite.hero.generated-placeholder".to_string();
+    clip.source = AnimationClipSource::custom();
+    clip.source.notes = vec![
+        "Generated locally by the placeholder hero recipe; project copies can be edited freely."
+            .to_string(),
+    ];
+    clip.tags = vec![
+        "generated".to_string(),
+        "humanoid".to_string(),
+        "walk".to_string(),
+        "placeholder".to_string(),
+    ];
+    clip.validate().map_err(|error| {
+        StarterAssetGenerationError::InvalidGeneratedAnimation(error.to_string())
+    })?;
+
+    let animation_file = json_file(animation_path, AssetFileRole::Source, &clip)?;
+    let animation_hash = animation_file.content_hash.clone();
+    files.push(animation_file);
+
+    let mut entry = AssetRegistryEntry::new(
+        "animation.hero.generated-walk-placeholder",
+        "Generated Hero Walk Placeholder",
+        AssetKind::AnimationClip,
+        animation_path,
+        vec![
+            "generated".to_string(),
+            "animation".to_string(),
+            "walk".to_string(),
+            "placeholder".to_string(),
+        ],
+    );
+    entry.source_schema_version = Some(clip.schema_version);
+    entry.content_hash = Some(animation_hash.clone());
+    entry.files = vec![
+        file_ref(animation_path, AssetFileRole::Source, Some(animation_hash)),
+        file_ref(recipe_path, AssetFileRole::GeneratedRecipe, None),
+    ];
+    entry.provenance = Some(provenance_for_recipe(recipe, recipe_path));
 
     project.asset_registry.assets.push(entry);
     Ok(())
@@ -1049,6 +1113,12 @@ mod tests {
             .iter()
             .any(|entry| entry.id == "sprite.hero.generated-placeholder"));
         assert!(generated
+            .project
+            .asset_registry
+            .assets
+            .iter()
+            .any(|entry| entry.id == "animation.hero.generated-walk-placeholder"));
+        assert!(generated
             .files
             .iter()
             .any(|file| file.path == "assets/generated/starter-terrain.png"));
@@ -1056,6 +1126,10 @@ mod tests {
             .files
             .iter()
             .any(|file| file.path == "assets/generated/placeholder-hero.metadata.json"));
+        assert!(generated
+            .files
+            .iter()
+            .any(|file| file.path == "animations/generated-hero-walk.animation.json"));
         assert!(generated
             .project
             .asset_registry
@@ -1075,6 +1149,24 @@ mod tests {
         let second = generate_starter_asset_set(&request).expect("second generation should work");
 
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn starter_asset_generator_registers_recipe_provenance_for_baked_assets() {
+        let request = sample_starter_asset_generation_request();
+        let generated =
+            generate_starter_asset_set(&request).expect("starter asset set should generate");
+
+        assert_recipe_provenance(
+            &generated,
+            &request.terrain_recipe,
+            "generators/starter-terrain.generator-recipe.json",
+        );
+        assert_recipe_provenance(
+            &generated,
+            &request.character_recipe,
+            "generators/placeholder-hero.generator-recipe.json",
+        );
     }
 
     #[test]
@@ -1173,5 +1265,53 @@ mod tests {
             .expect("rule file should exist");
 
         serde_json::from_slice(&file.bytes).expect("rule metadata should deserialize")
+    }
+
+    fn assert_recipe_provenance(
+        generated: &GeneratedStarterAssetSet,
+        recipe: &StarterGeneratorRecipe,
+        recipe_path: &str,
+    ) {
+        let expected_parameter_hash = content_hash(
+            serde_json::to_string(&recipe.parameters)
+                .expect("recipe parameters should serialize")
+                .as_bytes(),
+        );
+
+        for asset_id in &recipe.baked_asset_ids {
+            let entry = generated
+                .project
+                .asset_registry
+                .assets
+                .iter()
+                .find(|entry| entry.id == *asset_id)
+                .expect("baked asset id should have a registry entry");
+            let provenance = entry
+                .provenance
+                .as_ref()
+                .expect("baked asset should carry generated provenance");
+
+            assert_eq!(
+                provenance.generated_by.as_deref(),
+                Some(recipe.generator_id.as_str())
+            );
+            assert_eq!(
+                provenance.generator_version.as_deref(),
+                Some(recipe.generator_version.as_str())
+            );
+            assert_eq!(provenance.seed.as_deref(), Some(recipe.seed.as_str()));
+            assert_eq!(
+                provenance.generator_recipe_id.as_deref(),
+                Some(recipe.id.as_str())
+            );
+            assert_eq!(
+                provenance.generator_recipe_path.as_deref(),
+                Some(recipe_path)
+            );
+            assert_eq!(
+                provenance.generator_parameters_hash.as_deref(),
+                Some(expected_parameter_hash.as_str())
+            );
+        }
     }
 }

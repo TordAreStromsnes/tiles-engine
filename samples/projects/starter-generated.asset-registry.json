@@ -89,6 +89,34 @@
       }
     },
     {
+      "id": "animation.hero.generated-walk-placeholder",
+      "name": "Generated Hero Walk Placeholder",
+      "kind": "animationClip",
+      "source": "animations/generated-hero-walk.animation.json",
+      "tags": ["generated", "animation", "walk", "placeholder"],
+      "sourceSchemaVersion": 0,
+      "files": [
+        {
+          "path": "animations/generated-hero-walk.animation.json",
+          "role": "source"
+        },
+        {
+          "path": "generators/placeholder-hero.generator-recipe.json",
+          "role": "generatedRecipe"
+        }
+      ],
+      "provenance": {
+        "author": "Tiles Engine",
+        "createdWithTilesVersion": "0.1.0",
+        "generatedBy": "tiles-engine.starter.placeholder-character.v0",
+        "generatorVersion": "0",
+        "seed": "placeholder-hero-001",
+        "generatorRecipeId": "generator-recipe.placeholder-hero",
+        "generatorRecipePath": "generators/placeholder-hero.generator-recipe.json",
+        "generatorParametersHash": "fnv1a64:placeholder"
+      }
+    },
+    {
       "id": "sprite.starter.door",
       "name": "Starter Door",
       "kind": "sprite",
