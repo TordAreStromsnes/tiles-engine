@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 0,
+  "assets": [
+    {
+      "id": "sprite.hero.idle",
+      "name": "Hero Idle",
+      "kind": "sprite",
+      "source": "assets/sprites/hero-idle.png",
+      "tags": ["character", "humanoid", "idle", "singleImage"],
+      "sourceSchemaVersion": 0,
+      "contentHash": "sha256:hero-idle-png",
+      "files": [
+        {
+          "path": "assets/sprites/hero-idle.png",
+          "role": "source",
+          "contentHash": "sha256:hero-idle-png"
+        },
+        {
+          "path": "assets/sprites/hero-idle.metadata.json",
+          "role": "metadata",
+          "contentHash": "sha256:hero-idle-metadata"
+        }
+      ],
+      "provenance": {
+        "author": "Tiles Engine",
+        "createdWithTilesVersion": "0.1.0",
+        "generatedBy": "tiles-engine.sample.registry.v0",
+        "generatorVersion": "0"
+      },
+      "license": {
+        "id": "CC0-1.0",
+        "name": "Creative Commons Zero v1.0 Universal",
+        "commercialUseAllowed": true,
+        "redistributionAllowed": true
+      },
+      "licenseStatus": "complete",
+      "spriteSource": {
+        "sourceType": "singleImage",
+        "path": "assets/sprites/hero-idle.png",
+        "width": 32,
+        "height": 48,
+        "frames": [
+          {
+            "id": "default",
+            "rect": { "x": 0, "y": 0, "width": 32, "height": 48 },
+            "tags": ["front", "idle"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sprite.hero.walk-sheet",
+      "name": "Hero Walk Sheet",
+      "kind": "spriteSource",
+      "source": "assets/sprites/hero-walk.png",
+      "tags": ["character", "humanoid", "walk", "spriteSheet"],
+      "sourceSchemaVersion": 0,
+      "contentHash": "sha256:hero-walk-png",
+      "files": [
+        {
+          "path": "assets/sprites/hero-walk.png",
+          "role": "source",
+          "contentHash": "sha256:hero-walk-png"
+        },
+        {
+          "path": "assets/sprites/hero-walk.metadata.json",
+          "role": "metadata",
+          "contentHash": "sha256:hero-walk-metadata"
+        }
+      ],
+      "provenance": {
+        "author": "Tiles Engine",
+        "createdWithTilesVersion": "0.1.0",
+        "derivedFromAssetId": "sprite.hero.idle",
+        "generatedBy": "tiles-engine.sample.registry.v0",
+        "generatorVersion": "0"
+      },
+      "license": {
+        "id": "CC0-1.0",
+        "name": "Creative Commons Zero v1.0 Universal",
+        "commercialUseAllowed": true,
+        "redistributionAllowed": true
+      },
+      "licenseStatus": "complete",
+      "spriteSource": {
+        "sourceType": "spriteSheet",
+        "path": "assets/sprites/hero-walk.png",
+        "width": 128,
+        "height": 192,
+        "grid": {
+          "columns": 4,
+          "rows": 4,
+          "cellWidth": 32,
+          "cellHeight": 48
+        },
+        "frames": [
+          {
+            "id": "front.walk.0",
+            "rect": { "x": 0, "y": 0, "width": 32, "height": 48 },
+            "tags": ["front", "walk"]
+          },
+          {
+            "id": "front.walk.1",
+            "rect": { "x": 32, "y": 0, "width": 32, "height": 48 },
+            "tags": ["front", "walk"]
+          },
+          {
+            "id": "back.walk.0",
+            "rect": { "x": 0, "y": 48, "width": 32, "height": 48 },
+            "tags": ["back", "walk"]
+          },
+          {
+            "id": "right.walk.0",
+            "rect": { "x": 0, "y": 96, "width": 32, "height": 48 },
+            "tags": ["right", "walk"]
+          },
+          {
+            "id": "left.walk.0",
+            "rect": { "x": 0, "y": 144, "width": 32, "height": 48 },
+            "tags": ["left", "walk"]
+          }
+        ]
+      }
+    }
+  ]
+}

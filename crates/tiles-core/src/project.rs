@@ -1311,6 +1311,65 @@ mod tests {
     }
 
     #[test]
+    fn durable_asset_registry_sample_validates_expected_source_shapes() {
+        let registry: AssetRegistry = serde_json::from_str(include_str!(
+            "../../../samples/projects/durable-asset-registry.v0.json"
+        ))
+        .expect("durable asset registry sample should deserialize");
+
+        registry
+            .validate()
+            .expect("durable asset registry sample should validate");
+
+        let single_image = registry
+            .assets
+            .iter()
+            .find(|asset| asset.id == "sprite.hero.idle")
+            .expect("single-image sprite should exist");
+        let sprite_sheet = registry
+            .assets
+            .iter()
+            .find(|asset| asset.id == "sprite.hero.walk-sheet")
+            .expect("sprite sheet source should exist");
+
+        assert_eq!(single_image.kind, AssetKind::Sprite);
+        assert_eq!(single_image.source, "assets/sprites/hero-idle.png");
+        assert!(single_image.content_hash.is_some());
+        assert!(single_image.provenance.is_some());
+        assert_eq!(single_image.license_status, AssetLicenseStatus::Complete);
+        assert_eq!(
+            single_image
+                .sprite_source
+                .as_ref()
+                .map(|source| source.source_type.clone()),
+            Some(SpriteRegistrySourceType::SingleImage)
+        );
+        assert_eq!(
+            single_image
+                .sprite_source
+                .as_ref()
+                .map(|source| source.frames.len()),
+            Some(1)
+        );
+
+        assert_eq!(sprite_sheet.kind, AssetKind::SpriteSource);
+        assert!(sprite_sheet.content_hash.is_some());
+        assert!(sprite_sheet.provenance.is_some());
+        assert_eq!(sprite_sheet.license_status, AssetLicenseStatus::Complete);
+        assert_eq!(
+            sprite_sheet
+                .sprite_source
+                .as_ref()
+                .map(|source| source.source_type.clone()),
+            Some(SpriteRegistrySourceType::SpriteSheet)
+        );
+        assert!(sprite_sheet
+            .sprite_source
+            .as_ref()
+            .is_some_and(|source| source.frames.len() > 1 && source.grid.is_some()));
+    }
+
+    #[test]
     fn validation_rejects_project_escape_paths_in_registry_metadata() {
         let mut entry = AssetRegistryEntry::new(
             "sprite.hero",
