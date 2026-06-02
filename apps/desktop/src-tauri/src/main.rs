@@ -4440,6 +4440,57 @@ mod tests {
     }
 
     #[test]
+    fn batch_sprite_import_rejects_explicit_duplicate_asset_ids() {
+        let project_root = temp_workspace_root("sprite-import-batch-duplicate-project");
+        let source_root = temp_workspace_root("sprite-import-batch-duplicate-source");
+        let first_source_path = source_root.join("hero.png");
+        let second_source_path = source_root.join("villain.png");
+        let project = tiles_core::TilesProject::starter("test-project", "Test Project");
+        save_project(&project, &project_root).expect("project should save");
+        write_fixture(&first_source_path, PNG_2X3_HEADER);
+        write_fixture(&second_source_path, PNG_2X3_HEADER);
+
+        let result = persist_batch_sprite_asset_import(BatchSpriteAssetImportRequest {
+            project_root: project_root.display().to_string(),
+            imports: vec![
+                BatchSpriteAssetImportItem {
+                    asset_id: Some("sprite.duplicate".to_string()),
+                    name: Some("First Duplicate".to_string()),
+                    source_path: first_source_path.display().to_string(),
+                    target_path: Some("assets/sprites/duplicate-a.png".to_string()),
+                },
+                BatchSpriteAssetImportItem {
+                    asset_id: Some("sprite.duplicate".to_string()),
+                    name: Some("Second Duplicate".to_string()),
+                    source_path: second_source_path.display().to_string(),
+                    target_path: Some("assets/sprites/duplicate-b.png".to_string()),
+                },
+            ],
+        });
+        let loaded = load_project(&project_root).expect("project should reload");
+        let history_path = result.history_path.as_ref().map(PathBuf::from);
+
+        assert!(!result.ok);
+        assert_eq!(result.imported_count, 1);
+        assert_eq!(result.failed_count, 1);
+        assert_eq!(result.results.len(), 2);
+        assert!(result.results[0].ok, "{}", result.results[0].message);
+        assert_eq!(result.results[0].asset_id, "sprite.duplicate");
+        assert!(!result.results[1].ok);
+        assert_eq!(result.results[1].asset_id, "sprite.duplicate");
+        assert!(result.results[1].message.contains("already exists"));
+        assert_eq!(loaded.asset_registry.assets.len(), 1);
+        assert_eq!(loaded.asset_registry.assets[0].id, "sprite.duplicate");
+        assert!(project_root.join("assets/sprites/duplicate-a.png").exists());
+        assert!(!project_root.join("assets/sprites/duplicate-b.png").exists());
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+        if let Some(history_path) = history_path {
+            cleanup_history_document(&history_path);
+        }
+    }
+
+    #[test]
     fn preview_snapshot_for_launch_serializes_for_native_preview() {
         let scene = tiles_core::sample_village_scene();
         let snapshot = preview_snapshot_for_launch(&scene);
