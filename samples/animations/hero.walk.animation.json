@@ -22,6 +22,29 @@
       "frames": [
         {
           "durationTicks": 3,
+          "bodyPartPoses": [
+            {
+              "partId": "body",
+              "translation": { "x": 0.0, "y": -0.2 },
+              "rotationDegrees": 0.0,
+              "scale": { "x": 1.0, "y": 1.0 },
+              "opacity": 1.0
+            },
+            {
+              "partId": "head",
+              "translation": { "x": 0.0, "y": -0.3 },
+              "rotationDegrees": 0.0,
+              "scale": { "x": 1.0, "y": 1.0 },
+              "opacity": 1.0
+            },
+            {
+              "partId": "clothingTop",
+              "translation": { "x": 0.0, "y": -0.2 },
+              "rotationDegrees": 0.0,
+              "scale": { "x": 1.0, "y": 1.0 },
+              "opacity": 1.0
+            }
+          ],
           "layerPoses": [
             {
               "layerId": "body",
