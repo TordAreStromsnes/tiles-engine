@@ -73,6 +73,9 @@ Sprite assets are defined by
 
 Schema: [../schemas/tiles-asset-registry.schema.json](../schemas/tiles-asset-registry.schema.json)
 
+Durable sample:
+[../samples/projects/durable-asset-registry.v0.json](../samples/projects/durable-asset-registry.v0.json)
+
 Example:
 
 ```json
@@ -83,21 +86,67 @@ Example:
       "id": "sprite.hero",
       "name": "Hero",
       "kind": "sprite",
-      "source": "assets/sprites/hero.sprite.json",
-      "tags": ["character", "humanoid"]
+      "source": "assets/sprites/hero-idle.png",
+      "tags": ["character", "humanoid"],
+      "sourceSchemaVersion": 0,
+      "contentHash": "sha256:hero-idle-png",
+      "files": [
+        {
+          "path": "assets/sprites/hero-idle.png",
+          "role": "source",
+          "contentHash": "sha256:hero-idle-png"
+        }
+      ],
+      "provenance": {
+        "author": "Tiles Engine",
+        "createdWithTilesVersion": "0.1.0"
+      },
+      "licenseStatus": "incomplete",
+      "spriteSource": {
+        "sourceType": "singleImage",
+        "path": "assets/sprites/hero-idle.png",
+        "width": 32,
+        "height": 48,
+        "frames": [
+          {
+            "id": "default",
+            "rect": { "x": 0, "y": 0, "width": 32, "height": 48 },
+            "tags": ["front", "idle"]
+          }
+        ]
+      }
     }
   ]
 }
 ```
+
+Stable asset ids are the canonical references used by maps, animation clips,
+scene entities, runtime saves, export manifests, and future community packages.
+Paths are editable project metadata: creators may reorganize files without
+changing the asset id that downstream data references.
+
+`spriteSource` can describe either a `singleImage` with one frame or a
+`spriteSheet` with many frames and optional grid metadata. This lets one image
+represent one sprite, a directional sprite set, or many animation frames without
+assuming one file always equals one asset.
 
 ## V0 Rules
 
 - Project ids and asset ids must be non-empty and stable.
 - Asset ids must be unique inside the registry.
 - Asset sources must be relative to the `.tilesproj` folder.
+- Asset ids, not file paths, are the durable references used by other project
+  files.
 - Top-down is the first project template target.
 - Side-scroller is a future project template target.
 - Isometric and 2.5D are represented as planned targets, not MVP promises.
+
+## Follow-Up Boundaries
+
+- [#126](https://github.com/TordAreStromsnes/tiles-engine/issues/126) persists
+  single sprite imports as project assets.
+- [#128](https://github.com/TordAreStromsnes/tiles-engine/issues/128)
+  prototypes batch sprite import with metadata.
 
 ## Rust API
 
