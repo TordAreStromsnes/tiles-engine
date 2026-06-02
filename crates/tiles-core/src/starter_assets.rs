@@ -1143,6 +1143,47 @@ mod tests {
     }
 
     #[test]
+    fn starter_asset_generator_creates_expected_terrain_roles_and_entities() {
+        let generated = generate_starter_asset_set(&sample_starter_asset_generation_request())
+            .expect("starter asset set should generate");
+        let terrain_source = asset_entry(&generated, "sprite.starter.terrain-source");
+        let terrain_frames: Vec<&str> = terrain_source
+            .sprite_source
+            .as_ref()
+            .expect("terrain source should expose sprite frames")
+            .frames
+            .iter()
+            .map(|frame| frame.id.as_str())
+            .collect();
+
+        assert_eq!(
+            terrain_frames,
+            vec!["grass", "dirt", "stone", "water", "path", "wall", "roof", "floor"]
+        );
+
+        for (asset_id, source_path) in [
+            ("sprite.starter.door", "assets/generated/starter-door.png"),
+            ("sprite.starter.lamp", "assets/generated/starter-lamp.png"),
+            ("sprite.starter.sign", "assets/generated/starter-sign.png"),
+        ] {
+            let entry = asset_entry(&generated, asset_id);
+            let sprite_source = entry
+                .sprite_source
+                .as_ref()
+                .expect("starter entity should expose a single-image sprite source");
+
+            assert_eq!(entry.source, source_path);
+            assert!(matches!(
+                sprite_source.source_type,
+                SpriteRegistrySourceType::SingleImage
+            ));
+            assert_eq!(sprite_source.frames.len(), 1);
+            assert_eq!(sprite_source.frames[0].id, "default");
+            assert!(generated.files.iter().any(|file| file.path == source_path));
+        }
+    }
+
+    #[test]
     fn starter_asset_generator_is_deterministic() {
         let request = sample_starter_asset_generation_request();
         let first = generate_starter_asset_set(&request).expect("first generation should work");
@@ -1167,6 +1208,16 @@ mod tests {
             &request.character_recipe,
             "generators/placeholder-hero.generator-recipe.json",
         );
+    }
+
+    #[test]
+    fn starter_asset_generator_declares_all_recipe_generated_outputs() {
+        let request = sample_starter_asset_generation_request();
+        let generated =
+            generate_starter_asset_set(&request).expect("starter asset set should generate");
+
+        assert_generated_outputs_declared(&generated, &request.terrain_recipe);
+        assert_generated_outputs_declared(&generated, &request.character_recipe);
     }
 
     #[test]
@@ -1265,6 +1316,48 @@ mod tests {
             .expect("rule file should exist");
 
         serde_json::from_slice(&file.bytes).expect("rule metadata should deserialize")
+    }
+
+    fn asset_entry<'a>(
+        generated: &'a GeneratedStarterAssetSet,
+        asset_id: &str,
+    ) -> &'a AssetRegistryEntry {
+        generated
+            .project
+            .asset_registry
+            .assets
+            .iter()
+            .find(|entry| entry.id == asset_id)
+            .unwrap_or_else(|| panic!("asset registry entry `{asset_id}` should exist"))
+    }
+
+    fn assert_generated_outputs_declared(
+        generated: &GeneratedStarterAssetSet,
+        recipe: &StarterGeneratorRecipe,
+    ) {
+        for entry in generated
+            .project
+            .asset_registry
+            .assets
+            .iter()
+            .filter(|entry| {
+                entry
+                    .provenance
+                    .as_ref()
+                    .and_then(|provenance| provenance.generator_recipe_id.as_deref())
+                    == Some(recipe.id.as_str())
+            })
+        {
+            assert!(
+                recipe
+                    .baked_asset_ids
+                    .iter()
+                    .any(|asset_id| asset_id == &entry.id),
+                "generated asset `{}` should be declared in bakedAssetIds for `{}`",
+                entry.id,
+                recipe.id
+            );
+        }
     }
 
     fn assert_recipe_provenance(

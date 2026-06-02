@@ -39,7 +39,11 @@
   "parameters": [
     {
       "key": "terrainRoles",
-      "value": ["grass", "dirt", "water", "stone"]
+      "value": ["grass", "dirt", "stone", "water", "path", "wall", "roof", "floor"]
+    },
+    {
+      "key": "starterEntities",
+      "value": ["door", "lamp", "sign"]
     },
     {
       "key": "variantCountPerRole",
@@ -54,7 +58,14 @@
       "value": 0.35
     }
   ],
-  "bakedAssetIds": ["tileset.starter.terrain", "sprite.starter.terrain-source"],
+  "bakedAssetIds": [
+    "tileset.starter.terrain",
+    "sprite.starter.terrain-source",
+    "rule.starter.terrain-auto-tiles",
+    "sprite.starter.door",
+    "sprite.starter.lamp",
+    "sprite.starter.sign"
+  ],
   "provenance": {
     "deterministic": true,
     "createdWithTilesVersion": "0.1.0",

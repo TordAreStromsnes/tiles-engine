@@ -31,6 +31,12 @@ intentional. If a later generator version produces different pixels from the
 same seed and parameters, the older recipe still explains what created the
 existing baked assets.
 
+The starter terrain recipe emits more than the terrain PNG. In MVP it declares
+the grass, dirt, stone, water, path, wall, roof, and floor tiles, the starter
+auto-tile rule metadata, and the first generated environment props: door, lamp,
+and sign. Those props carry component hints so maps can immediately test
+collision, lighting, and interaction behavior without polished art.
+
 ## Baked Output Provenance
 
 Recipes list every generated asset id in `bakedAssetIds`. Asset registry entries
