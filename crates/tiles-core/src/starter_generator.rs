@@ -544,7 +544,13 @@ pub fn sample_starter_terrain_generator_recipe() -> StarterGeneratorRecipe {
         parameters: vec![
             parameter(
                 "terrainRoles",
-                serde_json::json!(["grass", "dirt", "water", "stone"]),
+                serde_json::json!([
+                    "grass", "dirt", "stone", "water", "path", "wall", "roof", "floor"
+                ]),
+            ),
+            parameter(
+                "starterEntities",
+                serde_json::json!(["door", "lamp", "sign"]),
             ),
             parameter("variantCountPerRole", serde_json::json!(3)),
             parameter("outline", serde_json::json!(true)),
@@ -553,6 +559,10 @@ pub fn sample_starter_terrain_generator_recipe() -> StarterGeneratorRecipe {
         baked_asset_ids: vec![
             "tileset.starter.terrain".to_string(),
             "sprite.starter.terrain-source".to_string(),
+            "rule.starter.terrain-auto-tiles".to_string(),
+            "sprite.starter.door".to_string(),
+            "sprite.starter.lamp".to_string(),
+            "sprite.starter.sign".to_string(),
         ],
         provenance: StarterGeneratorRecipeProvenance {
             deterministic: true,
@@ -676,6 +686,24 @@ mod tests {
 
             recipe.validate().expect("sample should validate");
         }
+    }
+
+    #[test]
+    fn sample_generator_recipe_files_match_rust_samples() {
+        let terrain: StarterGeneratorRecipe = serde_json::from_str(include_str!(
+            "../../../samples/generators/starter-terrain.generator-recipe.json"
+        ))
+        .expect("terrain sample should deserialize");
+        let placeholder_hero: StarterGeneratorRecipe = serde_json::from_str(include_str!(
+            "../../../samples/generators/placeholder-hero.generator-recipe.json"
+        ))
+        .expect("placeholder hero sample should deserialize");
+
+        assert_eq!(terrain, sample_starter_terrain_generator_recipe());
+        assert_eq!(
+            placeholder_hero,
+            sample_placeholder_character_generator_recipe()
+        );
     }
 
     #[test]
