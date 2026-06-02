@@ -2138,6 +2138,20 @@ export function App() {
     );
   };
 
+  const createEditableAnimationCopy = () => {
+    if (!selectedAnimationClip) return;
+
+    const nextClip = projectLocalAnimationCopy(selectedAnimationClip, animationClips);
+    const firstFrame = nextClip.viewTracks[0]?.frames[0];
+    setAnimationClips((currentClips) => [...currentClips, nextClip]);
+    setSelectedAnimationClipId(nextClip.id);
+    setSelectedAnimationView(nextClip.viewTracks[0]?.view ?? "front");
+    setSelectedAnimationFrameIndex(0);
+    setSelectedAnimationCanvasHandleId(
+      firstFrame ? animationCanvasHandleIds(firstFrame)[0] ?? "" : "",
+    );
+  };
+
   const updateSelectedAnimationFrame = (updater: (frame: AnimationFrame) => AnimationFrame) => {
     if (!selectedAnimationTrack) return;
 
@@ -2629,6 +2643,7 @@ export function App() {
                 onSelectCanvasHandle={setSelectedAnimationCanvasHandleId}
                 onSelectFrame={setSelectedAnimationFrameIndex}
                 onSelectView={selectAnimationView}
+                onCreateEditableCopy={createEditableAnimationCopy}
                 onUpdateBodyPartPose={updateSelectedBodyPartPose}
                 onUpdateClip={updateSelectedAnimationClip}
                 onUpdateEventMarker={updateSelectedEventMarker}
@@ -3665,6 +3680,7 @@ type AnimationTimelineInspectorProps = {
   onSelectCanvasHandle: (handleId: string) => void;
   onSelectView: (view: AnimationViewId) => void;
   onSelectFrame: (frameIndex: number) => void;
+  onCreateEditableCopy: () => void;
   onUpdateClip: (updater: (clip: AnimationClip) => AnimationClip) => void;
   onUpdateFrame: (updater: (frame: AnimationFrame) => AnimationFrame) => void;
   onUpdateBodyPartPose: (
@@ -3687,6 +3703,7 @@ function AnimationTimelineInspector({
   onSelectCanvasHandle,
   onSelectView,
   onSelectFrame,
+  onCreateEditableCopy,
   onUpdateClip,
   onUpdateFrame,
   onUpdateBodyPartPose,
@@ -3701,9 +3718,22 @@ function AnimationTimelineInspector({
 
   return (
     <div className="animation-inspector">
-      <div className={readOnly ? "validation validation-error" : "validation validation-valid"}>
-        <strong>{readOnly ? "Read-only template" : "Editable project clip"}</strong>
-        <span>{animationSourceSummary(clip.source)}</span>
+      <div
+        className={
+          readOnly
+            ? "animation-source-banner validation-error"
+            : "animation-source-banner validation-valid"
+        }
+      >
+        <div>
+          <strong>{readOnly ? "Read-only template" : "Editable project clip"}</strong>
+          <span>{animationSourceSummary(clip.source)}</span>
+        </div>
+        {readOnly ? (
+          <button className="animation-source-action" onClick={onCreateEditableCopy} type="button">
+            Copy to project
+          </button>
+        ) : null}
       </div>
 
       <label className="field">
@@ -6064,6 +6094,86 @@ function animationSourceSummary(source: AnimationClipSource) {
     case "importedFrameSheet":
       return `Imported frame sheet ${source.sourcePath ?? "without source path"}`;
   }
+}
+
+function projectLocalAnimationCopy(
+  clip: AnimationClip,
+  existingClips: AnimationClip[],
+): AnimationClip {
+  const copiedFromTemplateId =
+    clip.source.templateId ?? clip.source.copiedFromTemplateId ?? clip.id;
+  const nextId = uniqueAnimationClipId(`${clip.id}.project-copy`, existingClips);
+  const copiedClip = cloneAnimationClip(clip);
+
+  return {
+    ...copiedClip,
+    id: nextId,
+    name: `${clip.name} Copy`,
+    source: {
+      sourceType: "projectLocalCopy",
+      readOnly: false,
+      copiedFromTemplateId,
+      copiedFromTemplateVersion: clip.source.copiedFromTemplateVersion ?? "0",
+      notes: ["Editable project-local animation copy."],
+    },
+  };
+}
+
+function uniqueAnimationClipId(baseId: string, existingClips: AnimationClip[]) {
+  const existingIds = new Set(existingClips.map((clip) => clip.id));
+  if (!existingIds.has(baseId)) return baseId;
+
+  let suffix = 2;
+  while (existingIds.has(`${baseId}-${suffix}`)) {
+    suffix += 1;
+  }
+
+  return `${baseId}-${suffix}`;
+}
+
+function cloneAnimationClip(clip: AnimationClip): AnimationClip {
+  return {
+    ...clip,
+    target: { ...clip.target },
+    source: { ...clip.source, notes: [...(clip.source.notes ?? [])] },
+    tags: [...clip.tags],
+    viewTracks: clip.viewTracks.map((track) => ({
+      ...track,
+      frames: track.frames.map(cloneAnimationFrame),
+    })),
+  };
+}
+
+function cloneAnimationFrame(frame: AnimationFrame): AnimationFrame {
+  return {
+    ...frame,
+    bodyPartPoses: frame.bodyPartPoses.map((pose) => ({
+      ...pose,
+      translation: { ...pose.translation },
+      scale: { ...pose.scale },
+    })),
+    layerPoses: frame.layerPoses.map((pose) => ({
+      ...pose,
+      translation: { ...pose.translation },
+      scale: { ...pose.scale },
+    })),
+    attachmentPoses: frame.attachmentPoses.map((pose) => ({
+      ...pose,
+      translation: { ...pose.translation },
+    })),
+    attachmentEvents: frame.attachmentEvents.map((event) => ({ ...event })),
+    paletteEvents: frame.paletteEvents.map((event) => ({ ...event })),
+    eventMarkers: frame.eventMarkers.map((event) => ({
+      ...event,
+      payload: event.payload ? { ...event.payload } : undefined,
+    })),
+    namedBoxes: frame.namedBoxes.map((namedBox) => ({
+      ...namedBox,
+      rect: { ...namedBox.rect },
+      tags: [...namedBox.tags],
+    })),
+    eventIds: [...frame.eventIds],
+  };
 }
 
 function menuActionItem(id: string, label: string, actionId: string): MenuItem {
