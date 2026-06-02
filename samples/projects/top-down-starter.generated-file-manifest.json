@@ -9,6 +9,7 @@
     "map.cave-room"
   ],
   "filePaths": [
+    "animations/generated-hero-walk.animation.json",
     "asset-registry.json",
     "assets/generated/placeholder-hero.metadata.json",
     "assets/generated/placeholder-hero.png",
