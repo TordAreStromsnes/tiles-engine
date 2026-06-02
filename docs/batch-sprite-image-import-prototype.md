@@ -26,6 +26,7 @@ The desktop command is `persist_batch_sprite_asset_import`. It accepts:
 
 - `projectRoot`
 - `imports[]`
+- optional `defaults`
 - `assetId`
 - `name`
 - `sourcePath`
@@ -44,6 +45,19 @@ It returns:
 Each result preserves the source row index, asset id, source path, status
 message, optional warnings, optional metadata, optional registry entry, and
 copied path.
+
+## Metadata Defaults
+
+Issue [#128](https://github.com/TordAreStromsnes/tiles-engine/issues/128)
+adds optional shared metadata defaults at command level. A batch request can
+provide provenance, license metadata, and license status once; Rust applies
+those defaults to each successful registry entry before project validation and
+save. Rows without complete provenance/license data keep the existing warnings,
+so creators can see which imported assets still need attention.
+
+The current editor batch review keeps these defaults implicit. Richer controls
+for applying and editing batch metadata belong in
+[#235](https://github.com/TordAreStromsnes/tiles-engine/issues/235).
 
 ## Duplicate Handling
 
