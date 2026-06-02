@@ -308,6 +308,17 @@
           "type": "string",
           "minLength": 1
         },
+        "partAssetId": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
         "partSlot": {
           "oneOf": [
             {
@@ -317,6 +328,20 @@
               "$ref": "#/$defs/partSlot"
             }
           ]
+        },
+        "direction": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/direction"
+            }
+          ]
+        },
+        "forceUse": {
+          "type": "boolean",
+          "default": false
         }
       }
     },

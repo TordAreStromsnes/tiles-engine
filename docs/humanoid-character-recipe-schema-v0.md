@@ -83,6 +83,12 @@ attachment.
 missing optional views, or body-plan mismatches without blocking the user from
 keeping an experimental character.
 
+Warnings can optionally identify the affected `partAssetId`, semantic
+`partSlot`, and `direction`. `forceUse: true` means the creator knowingly kept
+that selection even though the recipe or editor surfaced a compatibility note.
+This keeps experimental clothing, hair, top-down views, or future attachment
+choices editable without silently losing the warning context.
+
 ## Baked Outputs
 
 `bakedOutputs` link to generated sprite assets by id and path. A recipe can point
