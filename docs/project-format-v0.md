@@ -152,6 +152,9 @@ explicit frame rectangles and grid-slice metadata.
   single sprite imports as project assets.
 - [#128](https://github.com/TordAreStromsnes/tiles-engine/issues/128)
   prototypes batch sprite import with metadata.
+- [#129](https://github.com/TordAreStromsnes/tiles-engine/issues/129)
+  introduces the read-only asset library browser documented in
+  [asset-library-browser-mvp.md](asset-library-browser-mvp.md).
 
 ## Rust API
 
