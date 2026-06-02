@@ -85,7 +85,13 @@ pub struct HumanoidRecipeWarning {
     pub code: String,
     pub severity: HumanoidRecipeWarningSeverity,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_asset_id: Option<String>,
     pub part_slot: Option<HumanoidPartSlot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<HumanoidRecipeDirection>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub force_use: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -171,6 +177,13 @@ pub enum HumanoidRecipeValidationError {
     EmptyWarningCode,
     EmptyWarningMessage {
         code: String,
+    },
+    EmptyWarningPartAssetId {
+        code: String,
+    },
+    WarningDirectionNotEnabled {
+        code: String,
+        direction: HumanoidRecipeDirection,
     },
     EmptyBakedOutputAssetId,
     EmptyBakedOutputPath,
@@ -281,6 +294,14 @@ impl fmt::Display for HumanoidRecipeValidationError {
                 formatter,
                 "humanoid character recipe warning `{code}` message must not be empty"
             ),
+            Self::EmptyWarningPartAssetId { code } => write!(
+                formatter,
+                "humanoid character recipe warning `{code}` part asset id must not be empty when present"
+            ),
+            Self::WarningDirectionNotEnabled { code, direction } => write!(
+                formatter,
+                "humanoid character recipe warning `{code}` references disabled `{direction:?}` direction"
+            ),
             Self::EmptyBakedOutputAssetId => write!(
                 formatter,
                 "humanoid character recipe baked output asset id must not be empty"
@@ -346,7 +367,7 @@ impl HumanoidCharacterRecipe {
             &self.body_plan.required_part_slots,
             &enabled_directions,
         )?;
-        validate_warnings(&self.warnings)?;
+        validate_warnings(&self.warnings, &enabled_directions)?;
         validate_baked_outputs(&self.baked_outputs, &enabled_directions)?;
 
         Ok(())
@@ -461,7 +482,10 @@ pub fn sample_humanoid_character_recipe() -> HumanoidCharacterRecipe {
             message:
                 "Top-down view is stored in the recipe and can be refined by future baking tools."
                     .to_string(),
+            part_asset_id: Some("sprite.part.humanoid.body.average".to_string()),
             part_slot: None,
+            direction: Some(HumanoidRecipeDirection::TopDown),
+            force_use: true,
         }],
         baked_outputs: vec![HumanoidBakedOutputRef {
             asset_id: "sprite.hero".to_string(),
@@ -643,6 +667,7 @@ fn validate_part_directions(
 
 fn validate_warnings(
     warnings: &[HumanoidRecipeWarning],
+    enabled_directions: &HashSet<HumanoidRecipeDirection>,
 ) -> Result<(), HumanoidRecipeValidationError> {
     for warning in warnings {
         if warning.code.trim().is_empty() {
@@ -653,6 +678,25 @@ fn validate_warnings(
             return Err(HumanoidRecipeValidationError::EmptyWarningMessage {
                 code: warning.code.clone(),
             });
+        }
+
+        if warning
+            .part_asset_id
+            .as_ref()
+            .is_some_and(|asset_id| asset_id.trim().is_empty())
+        {
+            return Err(HumanoidRecipeValidationError::EmptyWarningPartAssetId {
+                code: warning.code.clone(),
+            });
+        }
+
+        if let Some(direction) = warning.direction {
+            if !enabled_directions.contains(&direction) {
+                return Err(HumanoidRecipeValidationError::WarningDirectionNotEnabled {
+                    code: warning.code.clone(),
+                    direction,
+                });
+            }
         }
     }
 
@@ -704,6 +748,10 @@ fn validate_baked_outputs(
 fn is_hex_color(value: &str) -> bool {
     let value = value.strip_prefix('#').unwrap_or_default();
     matches!(value.len(), 6 | 8) && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn palette(slot: HumanoidPaletteSlot, swatches: &[&str]) -> HumanoidRecipePaletteSelection {
@@ -810,6 +858,68 @@ mod tests {
             Err(HumanoidRecipeValidationError::EmptyPartAssetId {
                 slot: HumanoidPartSlot::BodyBase
             })
+        ));
+    }
+
+    #[test]
+    fn validation_preserves_force_use_warning_metadata() {
+        let recipe = sample_humanoid_character_recipe();
+        let warning = &recipe.warnings[0];
+
+        assert!(warning.force_use);
+        assert_eq!(
+            warning.part_asset_id.as_deref(),
+            Some("sprite.part.humanoid.body.average")
+        );
+        assert_eq!(warning.direction, Some(HumanoidRecipeDirection::TopDown));
+        recipe
+            .validate()
+            .expect("force-use warning should validate");
+    }
+
+    #[test]
+    fn validation_rejects_warning_direction_not_enabled() {
+        let mut recipe = sample_humanoid_character_recipe();
+        recipe
+            .directions
+            .retain(|direction| direction != &HumanoidRecipeDirection::TopDown);
+        recipe
+            .body_plan
+            .planned_directions
+            .retain(|direction| direction != &HumanoidRecipeDirection::TopDown);
+        for part in &mut recipe.parts {
+            part.directions
+                .retain(|direction| direction != &HumanoidRecipeDirection::TopDown);
+        }
+        for output in &mut recipe.baked_outputs {
+            output
+                .directions
+                .retain(|direction| direction != &HumanoidRecipeDirection::TopDown);
+        }
+
+        let result = recipe.validate();
+
+        assert!(matches!(
+            result,
+            Err(HumanoidRecipeValidationError::WarningDirectionNotEnabled {
+                code,
+                direction: HumanoidRecipeDirection::TopDown
+            }) if code == "top-down-needs-review"
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_empty_warning_part_asset_id() {
+        let mut recipe = sample_humanoid_character_recipe();
+        recipe.warnings[0].part_asset_id = Some(" ".to_string());
+
+        let result = recipe.validate();
+
+        assert!(matches!(
+            result,
+            Err(HumanoidRecipeValidationError::EmptyWarningPartAssetId {
+                code
+            }) if code == "top-down-needs-review"
         ));
     }
 

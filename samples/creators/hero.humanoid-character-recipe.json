@@ -203,7 +203,10 @@
       "code": "top-down-needs-review",
       "severity": "info",
       "message": "Top-down view is stored in the recipe and can be refined by future baking tools.",
-      "partSlot": null
+      "partAssetId": "sprite.part.humanoid.body.average",
+      "partSlot": null,
+      "direction": "topDown",
+      "forceUse": true
     }
   ],
   "bakedOutputs": [
