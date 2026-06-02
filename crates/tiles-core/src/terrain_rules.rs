@@ -689,6 +689,30 @@ pub fn sample_starter_terrain_auto_tile_rules() -> TerrainAutoTileRuleCatalog {
                 }],
             ),
             rule(
+                "rule.grass.water-north-east-inner-corner",
+                "grass",
+                TerrainTileVariantKind::InnerCorner,
+                "grass.inner-corner.water.north-east",
+                95,
+                TerrainNeighborMask {
+                    north: Some(TerrainNeighborRequirement::Same),
+                    east: Some(TerrainNeighborRequirement::Same),
+                    south: Some(TerrainNeighborRequirement::Same),
+                    west: Some(TerrainNeighborRequirement::Same),
+                    diagonals: Some(TerrainDiagonalNeighborMask {
+                        north_east: Some(TerrainNeighborRequirement::Terrain {
+                            terrain_id: "water".to_string(),
+                        }),
+                        ..TerrainDiagonalNeighborMask::default()
+                    }),
+                },
+                vec![TerrainTransitionVariant {
+                    to_terrain_id: "water".to_string(),
+                    tile_id: "grass.inner-corner.water.north-east".to_string(),
+                    weight: 1,
+                }],
+            ),
+            rule(
                 "rule.path.center",
                 "path",
                 TerrainTileVariantKind::Center,
@@ -821,6 +845,16 @@ mod tests {
     }
 
     #[test]
+    fn sample_auto_tile_rule_file_matches_rust_sample() {
+        let catalog: TerrainAutoTileRuleCatalog = serde_json::from_str(include_str!(
+            "../../../samples/terrain-rules/starter-terrain.auto-tile-rules.json"
+        ))
+        .expect("sample auto-tile rule file should deserialize");
+
+        assert_eq!(catalog, sample_starter_terrain_auto_tile_rules());
+    }
+
+    #[test]
     fn terrain_auto_tile_rule_schema_is_valid_json_document() {
         let schema: serde_json::Value = serde_json::from_str(include_str!(
             "../../../schemas/tiles-terrain-auto-tile-rules.schema.json"
@@ -874,6 +908,29 @@ mod tests {
 
         assert_eq!(selected.tile_id, "grass.transition.path.east");
         assert_eq!(selected.variant_kind, TerrainTileVariantKind::Transition);
+    }
+
+    #[test]
+    fn selector_matches_inner_corner_diagonal_transition() {
+        let catalog = sample_starter_terrain_auto_tile_rules();
+        let selected = catalog
+            .select_tile_variant(
+                "grass",
+                &TerrainNeighborSample {
+                    north: Some("grass".to_string()),
+                    east: Some("grass".to_string()),
+                    south: Some("grass".to_string()),
+                    west: Some("grass".to_string()),
+                    diagonals: Some(TerrainDiagonalNeighborSample {
+                        north_east: Some("water".to_string()),
+                        ..TerrainDiagonalNeighborSample::default()
+                    }),
+                },
+            )
+            .expect("inner corner rule should match");
+
+        assert_eq!(selected.tile_id, "grass.inner-corner.water.north-east");
+        assert_eq!(selected.variant_kind, TerrainTileVariantKind::InnerCorner);
     }
 
     #[test]

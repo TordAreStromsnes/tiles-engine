@@ -109,6 +109,29 @@
       ]
     },
     {
+      "id": "rule.grass.water-north-east-inner-corner",
+      "terrainId": "grass",
+      "variantKind": "innerCorner",
+      "tileId": "grass.inner-corner.water.north-east",
+      "priority": 95,
+      "neighbors": {
+        "north": { "kind": "same" },
+        "east": { "kind": "same" },
+        "south": { "kind": "same" },
+        "west": { "kind": "same" },
+        "diagonals": {
+          "northEast": { "kind": "terrain", "terrainId": "water" }
+        }
+      },
+      "transitions": [
+        {
+          "toTerrainId": "water",
+          "tileId": "grass.inner-corner.water.north-east",
+          "weight": 1
+        }
+      ]
+    },
+    {
       "id": "rule.path.center",
       "terrainId": "path",
       "variantKind": "center",
