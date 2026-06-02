@@ -81,6 +81,13 @@ Implement #121:
 - Allow the game runner to call the helper without depending on desktop editor
   code.
 
+The first helper is exposed from `crates/tiles-core::packaged_asset_mount` as
+`resolve_packaged_asset_mount`. It resolves immutable package content under the
+export manifest `contentRoot`, reports missing packaged assets, validates
+manifest-declared hash metadata, compares caller-provided observed hashes when
+available, and rejects patch or user override roots while those policies are
+disabled.
+
 ## Risks And Limitations
 
 - Installer and store formats can make package directories read-only.
@@ -91,6 +98,11 @@ Implement #121:
   critical boot assets should fail fast.
 - Future patch manifests must define priority order, rollback behavior, and
   compatibility with save data.
+
+## Follow-Ups
+
+- [#228 Design official patch manifest mount policy](https://github.com/TordAreStromsnes/tiles-engine/issues/228)
+- [#229 Design user mod and override mount policy](https://github.com/TordAreStromsnes/tiles-engine/issues/229)
 
 ## Open Questions
 
