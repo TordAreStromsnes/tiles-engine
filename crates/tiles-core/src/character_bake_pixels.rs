@@ -118,6 +118,7 @@ pub fn compose_baked_character_sprite_sheet(
 ) -> Result<BakedCharacterSpriteSheet, CharacterSpriteBakeError> {
     let mut diagnostics = pixel_safe_capability_diagnostics(&request.rig);
     diagnostics.extend(layer_image_diagnostics(&request.layers));
+    diagnostics.extend(request.manifest.warnings.iter().cloned());
 
     if request.manifest.frames.is_empty() {
         diagnostics.push(error_diagnostic(
@@ -723,8 +724,19 @@ mod tests {
         assert_eq!(pixel_at(&sheet, 0, 0), Rgba8::opaque(240, 199, 164));
         assert_eq!(pixel_at(&sheet, 1, 1), Rgba8::opaque(107, 143, 58));
         assert_eq!(pixel_at(&sheet, 0, 48), Rgba8::opaque(240, 199, 164));
+        assert_eq!(sheet.metadata.frames, request.manifest.frames);
         assert_eq!(sheet.metadata.frames.len(), 5);
         assert_eq!(sheet.metadata.content_hash, "fnv1a64:9cc4cd2c6c59685f");
+        assert!(sheet
+            .metadata
+            .warnings
+            .iter()
+            .any(|diagnostic| diagnostic.code == "top-down-needs-review"));
+        assert!(sheet
+            .metadata
+            .warnings
+            .iter()
+            .any(|diagnostic| diagnostic.code == "hand-anchor-required"));
 
         let png = encode_rgba_png(sheet.metadata.width, sheet.metadata.height, &sheet.pixels)
             .expect("sheet should encode");
@@ -875,6 +887,30 @@ mod tests {
         assert_eq!(metadata.content_hash, "fnv1a64:9cc4cd2c6c59685f");
         assert_eq!(metadata.width, 32);
         assert_eq!(metadata.height, 240);
+    }
+
+    #[test]
+    fn baked_character_metadata_sample_matches_composed_sheet() {
+        let metadata: BakedCharacterSpriteSheetMetadata = serde_json::from_str(include_str!(
+            "../../../samples/bakes/hero.baked-sprite-sheet.metadata.json"
+        ))
+        .expect("sample baked sheet metadata should deserialize");
+        let manifest: CharacterBakeManifest = serde_json::from_str(include_str!(
+            "../../../samples/bakes/hero.character-bake-manifest.json"
+        ))
+        .expect("sample bake manifest should deserialize");
+        let request = CharacterSpriteBakeRequest {
+            manifest,
+            rig: sample_humanoid_semantic_rig(),
+            layers: sample_layers(),
+            output_asset_id: "sprite.hero.baked".to_string(),
+            png_path: "assets/characters/hero.baked.png".to_string(),
+        };
+
+        let sheet =
+            compose_baked_character_sprite_sheet(&request).expect("sample sheet should compose");
+
+        assert_eq!(metadata, sheet.metadata);
     }
 
     fn sample_layers() -> Vec<CharacterBakeLayerImage> {
