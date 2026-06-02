@@ -1206,6 +1206,10 @@ mod tests {
             walk.source.source_type,
             AnimationClipSourceType::ProjectLocalCopy
         );
+        assert!(cardinal_views_present(&idle));
+        assert!(cardinal_views_present(&walk));
+        assert!(has_body_part_pose(&idle, "body"));
+        assert!(has_body_part_pose(&walk, "body"));
         assert!(attack.view_tracks[0].frames[0]
             .named_boxes
             .iter()
@@ -1415,5 +1419,13 @@ mod tests {
                 .iter()
                 .any(|track| track.view == *view && !track.frames.is_empty())
         })
+    }
+
+    fn has_body_part_pose(clip: &AnimationClip, part_id: &str) -> bool {
+        clip.view_tracks
+            .iter()
+            .flat_map(|track| track.frames.iter())
+            .flat_map(|frame| frame.body_part_poses.iter())
+            .any(|pose| pose.part_id == part_id)
     }
 }

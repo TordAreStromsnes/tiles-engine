@@ -118,7 +118,9 @@ texture atlas issues land.
 
 ## Direct Manipulation MVP
 
-Issue [#178](https://github.com/TordAreStromsnes/tiles-engine/issues/178)
+Issue [#138](https://github.com/TordAreStromsnes/tiles-engine/issues/138)
+is the structured timeline panel follow-up for editing this data in inspector
+fields. Issue [#178](https://github.com/TordAreStromsnes/tiles-engine/issues/178)
 adds the first direct canvas manipulation layer to the React editor preview.
 Body-part pose handles and named-box move/resize handles write through the same
 structured frame data used by the inspector fields:
