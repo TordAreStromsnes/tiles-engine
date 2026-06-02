@@ -32,7 +32,8 @@ metadata so the editor surface can be smoke-tested without local file access.
 
 ## Deferred Work
 
-- #123 tracks the first batch sprite image import concept.
+- The first batch sprite image import prototype is tracked in
+  [batch-sprite-image-import-prototype.md](batch-sprite-image-import-prototype.md).
 - Asset library browsing, thumbnails, copy-to-project behavior, non-PNG formats,
   and packaged asset publishing are deferred.
 
