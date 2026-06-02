@@ -589,6 +589,29 @@ mod tests {
     }
 
     #[test]
+    fn brush_paint_updates_inner_corner_from_diagonal_neighbor() {
+        let mut map = grass_map(4, 4);
+        let rules = sample_starter_terrain_auto_tile_rules();
+
+        let result = apply_auto_tile_brush_stroke(
+            &mut map,
+            &rules,
+            &AutoTileBrushStroke {
+                layer_id: "terrain".to_string(),
+                terrain_id: "water".to_string(),
+                cells: vec![GridPoint { column: 2, row: 0 }],
+            },
+        )
+        .expect("paint stroke should apply");
+
+        assert_changed(&result, 1, 1, "grass.inner-corner.water.north-east");
+        assert_eq!(
+            tile_at(&map, &rules, GridPoint { column: 1, row: 1 }).as_deref(),
+            Some("grass.inner-corner.water.north-east")
+        );
+    }
+
+    #[test]
     fn brush_paint_returns_single_history_group_for_multi_cell_stroke() {
         let mut map = grass_map(4, 4);
         let rules = sample_starter_terrain_auto_tile_rules();
@@ -610,6 +633,15 @@ mod tests {
 
         assert_eq!(result.layer_id, "terrain");
         assert_eq!(result.tile_set_asset_id, "tileset.starter.terrain");
+        assert_eq!(
+            result
+                .changed_cells
+                .iter()
+                .map(|cell| cell.position)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            result.changed_cells.len()
+        );
         assert_eq!(
             result
                 .changed_cells

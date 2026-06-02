@@ -8,6 +8,7 @@ The MVP terrain painter lives in Rust core. It accepts a map, a terrain auto-til
 - The dirty area is the painted cells plus the surrounding eight-neighbor ring.
 - The operation resolves only the observed brush neighborhood instead of scanning the full map grid.
 - Each dirty cell keeps its semantic terrain id and gets a tile variant from the rule catalog.
+- Cardinal and diagonal neighbor samples can update edge, corner, inner-corner, and transition variants.
 - Existing one-cell terrain placements are updated in place.
 - Large base terrain placements are preserved; one-cell overrides are appended for edited cells.
 - Manual overrides are deliberately out of scope for this issue.
