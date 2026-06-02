@@ -152,6 +152,12 @@
   ],
   "warnings": [
     {
+      "code": "top-down-needs-review",
+      "severity": "warning",
+      "message": "Top-down view is stored in the recipe and can be refined by future baking tools. (direction topDown, force-use)",
+      "sourceId": "sprite.part.humanoid.body.average"
+    },
+    {
       "code": "hand-anchor-required",
       "severity": "warning",
       "message": "equipment: Held items need a hand attachment point for final animation offsets.",
