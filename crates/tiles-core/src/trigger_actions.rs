@@ -495,7 +495,7 @@ pub fn sample_trigger_action_document() -> TriggerActionDocument {
                 TriggerEventKind::EnterArea {
                     area_id: "area.house-roof".to_string(),
                 },
-                &["action.layer.roofOpacity"],
+                &["action.layer.roofOpacity", "action.layer.hideOverlay"],
             ),
         ],
         actions: vec![
@@ -552,6 +552,16 @@ pub fn sample_trigger_action_document() -> TriggerActionDocument {
                     opacity: 0.25,
                 },
                 ActionPersistenceMode::Temporary,
+            ),
+            action(
+                "action.layer.hideOverlay",
+                "Hide Overlay Layer",
+                TriggerActionKind::SetLayerVisibility {
+                    map_id: "map.village".to_string(),
+                    layer_id: "overlays".to_string(),
+                    visible: false,
+                },
+                ActionPersistenceMode::Session,
             ),
         ],
         tags: vec!["starter".to_string(), "no-scripts".to_string()],
@@ -1057,7 +1067,7 @@ mod tests {
             .validate()
             .expect("sample trigger action document should validate");
         assert_eq!(document.events.len(), 4);
-        assert_eq!(document.actions.len(), 6);
+        assert_eq!(document.actions.len(), 7);
     }
 
     #[test]
@@ -1083,6 +1093,16 @@ mod tests {
         document
             .validate()
             .expect("sample trigger action file should validate");
+    }
+
+    #[test]
+    fn sample_trigger_action_file_matches_rust_sample() {
+        let document: TriggerActionDocument = serde_json::from_str(include_str!(
+            "../../../samples/actions/starter-village.trigger-actions.json"
+        ))
+        .expect("sample trigger action file should deserialize");
+
+        assert_eq!(document, sample_trigger_action_document());
     }
 
     #[test]
