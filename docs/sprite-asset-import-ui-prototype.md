@@ -12,8 +12,8 @@ or package assets.
 - Validate asset id, display name, project-relative source path, PNG format, and
   image dimensions through Rust.
 - Show loaded metadata and the generated asset registry entry.
-- Keep imported entries in the editor session until full project save/import
-  integration lands.
+- Persist a selected desktop PNG into the project asset folder and write a
+  durable asset registry entry.
 
 ## Runtime Boundary
 
@@ -29,6 +29,20 @@ The prototype command is `preview_sprite_asset_import`. It returns:
 
 Browser preview mode uses the same validation shape with synthetic 32 x 32 PNG
 metadata so the editor surface can be smoke-tested without local file access.
+
+## Persistent Import MVP
+
+Issue [#126](https://github.com/TordAreStromsnes/tiles-engine/issues/126)
+adds the desktop write path through `persist_sprite_asset_import`. The command
+copies one local PNG into a project-relative target path, records width/height,
+stores a content hash on the registry entry and source file ref, marks license
+metadata as `incomplete`, and records import provenance placeholders.
+
+The registry entry uses the copied project path as `source` and `spriteSource`
+path. Absolute desktop source paths stay outside canonical project references
+and are only used to read the file being imported. The import rejects duplicate
+asset ids, existing target files, unsupported extensions, malformed PNG data,
+absolute target paths, and target paths outside `assets/`.
 
 ## Deferred Work
 
