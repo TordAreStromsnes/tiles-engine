@@ -396,6 +396,19 @@ struct SpriteAssetImportResult {
 struct BatchSpriteAssetImportRequest {
     project_root: String,
     imports: Vec<BatchSpriteAssetImportItem>,
+    #[serde(default)]
+    defaults: Option<SpriteAssetImportMetadataDefaults>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpriteAssetImportMetadataDefaults {
+    #[serde(default)]
+    provenance: Option<AssetProvenance>,
+    #[serde(default)]
+    license: Option<AssetLicenseMetadata>,
+    #[serde(default)]
+    license_status: Option<AssetLicenseStatus>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -658,15 +671,19 @@ fn persist_batch_sprite_asset_import_to_project(
             sprite_batch_item_import_request(&request.project_root, item, &mut reserved_asset_ids);
         let asset_id = import_request.asset_id.clone();
         let source_path = import_request.source_path.clone();
-        let result = persist_sprite_asset_import_to_project_with_history(&import_request, false)
-            .unwrap_or_else(|message| SpriteAssetImportResult {
-                ok: false,
-                message,
-                metadata: None,
-                registry_entry: None,
-                copied_path: None,
-                history_path: None,
-            });
+        let result = persist_sprite_asset_import_to_project_with_history(
+            &import_request,
+            false,
+            request.defaults.as_ref(),
+        )
+        .unwrap_or_else(|message| SpriteAssetImportResult {
+            ok: false,
+            message,
+            metadata: None,
+            registry_entry: None,
+            copied_path: None,
+            history_path: None,
+        });
         let warnings = sprite_import_result_warnings(&result);
 
         if let Some(entry) = &result.registry_entry {
@@ -731,12 +748,13 @@ fn persist_batch_sprite_asset_import_to_project(
 fn persist_sprite_asset_import_to_project(
     request: &SpriteAssetImportRequest,
 ) -> Result<SpriteAssetImportResult, String> {
-    persist_sprite_asset_import_to_project_with_history(request, true)
+    persist_sprite_asset_import_to_project_with_history(request, true, None)
 }
 
 fn persist_sprite_asset_import_to_project_with_history(
     request: &SpriteAssetImportRequest,
     record_history: bool,
+    metadata_defaults: Option<&SpriteAssetImportMetadataDefaults>,
 ) -> Result<SpriteAssetImportResult, String> {
     let project_root = sprite_import_project_root(request);
     let mut project = load_project(&project_root).map_err(|error| {
@@ -812,13 +830,14 @@ fn persist_sprite_asset_import_to_project_with_history(
 
     let metadata = load_sprite_image_metadata(&project_root, &request.asset_id, &target_path)
         .map_err(|error| error.to_string())?;
-    let registry_entry = sprite_import_registry_entry(
+    let mut registry_entry = sprite_import_registry_entry(
         &request.asset_id,
         &request.name,
         &target_path,
         &metadata,
         Some(content_hash_for_bytes(&source_bytes)),
     );
+    apply_sprite_import_metadata_defaults(&mut registry_entry, metadata_defaults);
 
     project.asset_registry.assets.push(registry_entry.clone());
     project
@@ -1902,6 +1921,27 @@ fn sprite_import_registry_entry(
         }],
     });
     entry
+}
+
+fn apply_sprite_import_metadata_defaults(
+    entry: &mut AssetRegistryEntry,
+    defaults: Option<&SpriteAssetImportMetadataDefaults>,
+) {
+    let Some(defaults) = defaults else {
+        return;
+    };
+
+    if let Some(provenance) = &defaults.provenance {
+        entry.provenance = Some(provenance.clone());
+    }
+
+    if let Some(license) = &defaults.license {
+        entry.license = Some(license.clone());
+    }
+
+    if let Some(license_status) = &defaults.license_status {
+        entry.license_status = license_status.clone();
+    }
 }
 
 fn sprite_batch_item_import_request(
@@ -4409,6 +4449,7 @@ mod tests {
                     target_path: Some("assets/sprites/missing.png".to_string()),
                 },
             ],
+            defaults: None,
         });
         let loaded = load_project(&project_root).expect("project should reload");
         let (history_path, history) = read_history_document(&result.history_path);
@@ -4450,6 +4491,82 @@ mod tests {
     }
 
     #[test]
+    fn batch_sprite_import_applies_shared_metadata_defaults() {
+        let project_root = temp_workspace_root("sprite-import-batch-defaults-project");
+        let source_root = temp_workspace_root("sprite-import-batch-defaults-source");
+        let source_path = source_root.join("hero.png");
+        let project = tiles_core::TilesProject::starter("test-project", "Test Project");
+        save_project(&project, &project_root).expect("project should save");
+        write_fixture(&source_path, PNG_2X3_HEADER);
+
+        let result = persist_batch_sprite_asset_import(BatchSpriteAssetImportRequest {
+            project_root: project_root.display().to_string(),
+            imports: vec![BatchSpriteAssetImportItem {
+                asset_id: Some("sprite.hero".to_string()),
+                name: Some("Hero".to_string()),
+                source_path: source_path.display().to_string(),
+                target_path: Some("assets/sprites/hero.png".to_string()),
+            }],
+            defaults: Some(SpriteAssetImportMetadataDefaults {
+                provenance: Some(AssetProvenance {
+                    author: Some("Example Studio".to_string()),
+                    source_url: Some("https://example.invalid/hero".to_string()),
+                    created_with_tiles_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    derived_from_asset_id: None,
+                    derived_from_version: None,
+                    generated_by: None,
+                    generator_version: None,
+                    seed: None,
+                    generator_recipe_id: None,
+                    generator_recipe_path: None,
+                    generator_parameters_hash: None,
+                }),
+                license: Some(AssetLicenseMetadata {
+                    id: Some("CC0-1.0".to_string()),
+                    name: Some("Creative Commons Zero v1.0 Universal".to_string()),
+                    commercial_use_allowed: Some(true),
+                    redistribution_allowed: Some(true),
+                }),
+                license_status: Some(AssetLicenseStatus::Complete),
+            }),
+        });
+        let loaded = load_project(&project_root).expect("project should reload");
+        let history_path = result.history_path.as_ref().map(PathBuf::from);
+
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(result.imported_count, 1);
+        assert_eq!(result.failed_count, 0);
+        assert_eq!(result.warning_count, 0);
+        assert!(result.results[0].warnings.is_empty());
+        let entry = loaded
+            .asset_registry
+            .assets
+            .iter()
+            .find(|asset| asset.id == "sprite.hero")
+            .expect("imported asset should exist");
+        assert_eq!(entry.license_status, AssetLicenseStatus::Complete);
+        assert_eq!(
+            entry
+                .license
+                .as_ref()
+                .and_then(|license| license.id.as_deref()),
+            Some("CC0-1.0")
+        );
+        assert_eq!(
+            entry
+                .provenance
+                .as_ref()
+                .and_then(|provenance| provenance.author.as_deref()),
+            Some("Example Studio")
+        );
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+        if let Some(history_path) = history_path {
+            cleanup_history_document(&history_path);
+        }
+    }
+
+    #[test]
     fn batch_sprite_import_generates_unique_ids_against_existing_registry() {
         let project_root = temp_workspace_root("sprite-import-batch-generated-project");
         let source_root = temp_workspace_root("sprite-import-batch-generated-source");
@@ -4473,6 +4590,7 @@ mod tests {
                 source_path: source_path.display().to_string(),
                 target_path: None,
             }],
+            defaults: None,
         });
         let loaded = load_project(&project_root).expect("project should reload");
         let history_path = result.history_path.as_ref().map(PathBuf::from);
@@ -4524,6 +4642,7 @@ mod tests {
                     target_path: Some("assets/sprites/duplicate-b.png".to_string()),
                 },
             ],
+            defaults: None,
         });
         let loaded = load_project(&project_root).expect("project should reload");
         let history_path = result.history_path.as_ref().map(PathBuf::from);
