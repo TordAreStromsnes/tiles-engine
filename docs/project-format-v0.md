@@ -111,6 +111,7 @@ Example:
           {
             "id": "default",
             "rect": { "x": 0, "y": 0, "width": 32, "height": 48 },
+            "pivot": { "x": 16.0, "y": 44.0 },
             "tags": ["front", "idle"]
           }
         ]
@@ -126,9 +127,13 @@ Paths are editable project metadata: creators may reorganize files without
 changing the asset id that downstream data references.
 
 `spriteSource` can describe either a `singleImage` with one frame or a
-`spriteSheet` with many frames and optional grid metadata. This lets one image
-represent one sprite, a directional sprite set, or many animation frames without
-assuming one file always equals one asset.
+`spriteSheet` with many frames and optional grid metadata. Frame ids are stable
+sub-references for animation clips, map placements, and scene entities. Optional
+frame pivots describe the pixel-space anchor for placement and future rig-aware
+animation. This lets one image represent one sprite, a directional sprite set,
+or many animation frames without assuming one file always equals one asset.
+Manual and irregular sprite-sheet slicing is later editor work; V0 only records
+explicit frame rectangles and grid-slice metadata.
 
 ## V0 Rules
 

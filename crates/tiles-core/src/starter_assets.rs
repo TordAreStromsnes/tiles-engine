@@ -14,7 +14,7 @@ use crate::{
         StarterGeneratorPaletteSlot, StarterGeneratorRecipe,
     },
     terrain_rules::sample_starter_terrain_auto_tile_rules,
-    PixelRect,
+    PixelRect, Point2,
 };
 
 pub const STARTER_GENERATED_ASSET_METADATA_SCHEMA_VERSION: u32 = 0;
@@ -28,7 +28,7 @@ pub struct StarterAssetGenerationRequest {
     pub character_recipe: StarterGeneratorRecipe,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GeneratedStarterAssetSet {
     pub project: TilesProject,
     pub files: Vec<GeneratedStarterAssetFile>,
@@ -307,6 +307,7 @@ fn add_terrain_assets(
                     width: tile_size.width,
                     height: tile_size.height,
                 },
+                pivot: None,
                 tags: role.tags.iter().map(|tag| tag.to_string()).collect(),
             })
             .collect(),
@@ -424,6 +425,7 @@ fn add_entity_asset(
                 width: spec.width,
                 height: spec.height,
             },
+            pivot: None,
             tags: spec.tags.iter().map(|tag| tag.to_string()).collect(),
         }],
     });
@@ -508,6 +510,7 @@ fn add_placeholder_character_asset(
                     width: recipe.tile_size.width,
                     height: recipe.tile_size.height,
                 },
+                pivot: Some(Point2 { x: 16.0, y: 44.0 }),
                 tags: vec![(*view).to_string(), "placeholder".to_string()],
             })
             .collect(),

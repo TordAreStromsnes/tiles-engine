@@ -43,6 +43,7 @@
           {
             "id": "default",
             "rect": { "x": 0, "y": 0, "width": 32, "height": 48 },
+            "pivot": { "x": 16.0, "y": 44.0 },
             "tags": ["front", "idle"]
           }
         ]
@@ -97,26 +98,31 @@
           {
             "id": "front.walk.0",
             "rect": { "x": 0, "y": 0, "width": 32, "height": 48 },
+            "pivot": { "x": 16.0, "y": 44.0 },
             "tags": ["front", "walk"]
           },
           {
             "id": "front.walk.1",
             "rect": { "x": 32, "y": 0, "width": 32, "height": 48 },
+            "pivot": { "x": 16.0, "y": 44.0 },
             "tags": ["front", "walk"]
           },
           {
             "id": "back.walk.0",
             "rect": { "x": 0, "y": 48, "width": 32, "height": 48 },
+            "pivot": { "x": 16.0, "y": 44.0 },
             "tags": ["back", "walk"]
           },
           {
             "id": "right.walk.0",
             "rect": { "x": 0, "y": 96, "width": 32, "height": 48 },
+            "pivot": { "x": 16.0, "y": 44.0 },
             "tags": ["right", "walk"]
           },
           {
             "id": "left.walk.0",
             "rect": { "x": 0, "y": 144, "width": 32, "height": 48 },
+            "pivot": { "x": 16.0, "y": 44.0 },
             "tags": ["left", "walk"]
           }
         ]
