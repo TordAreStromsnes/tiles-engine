@@ -4242,6 +4242,63 @@ mod tests {
     }
 
     #[test]
+    fn persistent_sprite_import_rejects_unsupported_source_extension() {
+        let project_root = temp_workspace_root("sprite-import-unsupported-project");
+        let source_root = temp_workspace_root("sprite-import-unsupported-source");
+        let source_path = source_root.join("hero.gif");
+        let project = tiles_core::TilesProject::starter("test-project", "Test Project");
+        save_project(&project, &project_root).expect("project should save");
+        write_fixture(&source_path, PNG_2X3_HEADER);
+
+        let result = persist_sprite_asset_import(SpriteAssetImportRequest {
+            project_root: project_root.display().to_string(),
+            asset_id: "sprite.hero".to_string(),
+            name: "Hero".to_string(),
+            source_path: source_path.display().to_string(),
+            target_path: Some("assets/sprites/hero.png".to_string()),
+        });
+        let loaded = load_project(&project_root).expect("project should reload");
+
+        assert!(!result.ok);
+        assert!(result.message.contains("unsupported format"));
+        assert_eq!(loaded.asset_registry.assets.len(), 0);
+        assert!(!project_root.join("assets/sprites/hero.png").exists());
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+    }
+
+    #[test]
+    fn persistent_sprite_import_rejects_existing_target_file() {
+        let project_root = temp_workspace_root("sprite-import-target-collision-project");
+        let source_root = temp_workspace_root("sprite-import-target-collision-source");
+        let source_path = source_root.join("hero.png");
+        let target_path = project_root.join("assets").join("sprites").join("hero.png");
+        let project = tiles_core::TilesProject::starter("test-project", "Test Project");
+        save_project(&project, &project_root).expect("project should save");
+        write_fixture(&source_path, PNG_2X3_HEADER);
+        write_fixture(&target_path, b"existing");
+
+        let result = persist_sprite_asset_import(SpriteAssetImportRequest {
+            project_root: project_root.display().to_string(),
+            asset_id: "sprite.hero".to_string(),
+            name: "Hero".to_string(),
+            source_path: source_path.display().to_string(),
+            target_path: Some("assets/sprites/hero.png".to_string()),
+        });
+        let loaded = load_project(&project_root).expect("project should reload");
+
+        assert!(!result.ok);
+        assert!(result.message.contains("already exists"));
+        assert_eq!(loaded.asset_registry.assets.len(), 0);
+        assert_eq!(
+            fs::read_to_string(&target_path).expect("existing target should remain readable"),
+            "existing"
+        );
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+    }
+
+    #[test]
     fn project_history_restore_rejects_delta_entry_with_recoverable_error() {
         let project_root = temp_workspace_root("history-delta-project");
         let source_root = temp_workspace_root("history-delta-source");
