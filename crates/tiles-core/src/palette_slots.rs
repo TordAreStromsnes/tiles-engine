@@ -67,6 +67,15 @@ pub struct ResolvedPaletteSlot {
     pub source: ResolvedPaletteSource,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteSlotBindingReport {
+    pub theme_id: String,
+    pub resolved: Vec<ResolvedPaletteSlot>,
+    pub missing_required_slot_ids: Vec<String>,
+    pub unused_optional_slot_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ResolvedPaletteSource {
@@ -232,14 +241,68 @@ impl PaletteSlotSystem {
         attachment_ids: &[&str],
     ) -> Result<Vec<ResolvedPaletteSlot>, PaletteSlotValidationError> {
         self.validate()?;
+        let theme = self.theme_by_id(theme_id)?;
 
-        let theme = self
-            .themes
+        Ok(self.resolve_theme_bindings(theme, attachment_ids))
+    }
+
+    pub fn binding_report_for_theme_with_overrides(
+        &self,
+        theme_id: &str,
+        attachment_ids: &[&str],
+    ) -> Result<PaletteSlotBindingReport, PaletteSlotValidationError> {
+        if self.schema_version != PALETTE_SLOT_SYSTEM_SCHEMA_VERSION {
+            return Err(PaletteSlotValidationError::UnsupportedSchemaVersion {
+                actual: self.schema_version,
+            });
+        }
+
+        let slot_ids = validate_slot_definitions(&self.slots)?;
+        let theme = self.theme_by_id(theme_id)?;
+        validate_bindings(
+            &format!("palette theme `{}`", theme.id),
+            &theme.bindings,
+            &slot_ids,
+        )?;
+        validate_attachment_overrides(&self.attachment_overrides, &slot_ids)?;
+        let resolved = self.resolve_theme_bindings(theme, attachment_ids);
+        let resolved_slot_ids = resolved
+            .iter()
+            .map(|slot| slot.slot_id.as_str())
+            .collect::<HashSet<_>>();
+
+        Ok(PaletteSlotBindingReport {
+            theme_id: theme.id.clone(),
+            missing_required_slot_ids: self
+                .slots
+                .iter()
+                .filter(|slot| slot.required && !resolved_slot_ids.contains(slot.id.as_str()))
+                .map(|slot| slot.id.clone())
+                .collect(),
+            unused_optional_slot_ids: self
+                .slots
+                .iter()
+                .filter(|slot| !slot.required && !resolved_slot_ids.contains(slot.id.as_str()))
+                .map(|slot| slot.id.clone())
+                .collect(),
+            resolved,
+        })
+    }
+
+    fn theme_by_id(&self, theme_id: &str) -> Result<&PaletteTheme, PaletteSlotValidationError> {
+        self.themes
             .iter()
             .find(|theme| theme.id == theme_id)
             .ok_or_else(|| PaletteSlotValidationError::UnknownThemeId {
                 theme_id: theme_id.to_string(),
-            })?;
+            })
+    }
+
+    fn resolve_theme_bindings(
+        &self,
+        theme: &PaletteTheme,
+        attachment_ids: &[&str],
+    ) -> Vec<ResolvedPaletteSlot> {
         let mut resolved: HashMap<&str, ResolvedPaletteSlot> = theme
             .bindings
             .iter()
@@ -274,11 +337,10 @@ impl PaletteSlotSystem {
             }
         }
 
-        Ok(self
-            .slots
+        self.slots
             .iter()
             .filter_map(|slot| resolved.get(slot.id.as_str()).cloned())
-            .collect())
+            .collect()
     }
 }
 
@@ -611,6 +673,42 @@ mod tests {
                 && slot.swatch == "#f0c7a4"
                 && slot.source == ResolvedPaletteSource::Theme
         }));
+    }
+
+    #[test]
+    fn palette_slot_binding_report_tracks_missing_and_unused_slots() {
+        let mut system = sample_palette_slot_system();
+        system.slots.push(slot(
+            "cape.trim",
+            "Cape Trim",
+            PaletteSlotOwner::Attachment {
+                attachment_id: "attachment.cape.future".to_string(),
+            },
+            false,
+            &["cape", "trim"],
+        ));
+        system.themes[0]
+            .bindings
+            .retain(|binding| binding.slot_id != "skin.primary");
+
+        let report = system
+            .binding_report_for_theme_with_overrides("theme.hero.default", &[])
+            .expect("binding report should not require every required slot");
+
+        assert_eq!(
+            report.missing_required_slot_ids,
+            vec!["skin.primary".to_string()]
+        );
+        assert!(report
+            .unused_optional_slot_ids
+            .contains(&"cape.trim".to_string()));
+        assert!(matches!(
+            system.validate(),
+            Err(PaletteSlotValidationError::MissingRequiredSlot {
+                theme_id,
+                slot_id
+            }) if theme_id == "theme.hero.default" && slot_id == "skin.primary"
+        ));
     }
 
     #[test]
