@@ -20,4 +20,8 @@ The `custom` role must set `metadata.customRoleId`, so future systems can add sp
 
 ## Game Mode
 
-The first supported mode is `topDown`. The graph can also declare `sideScrollerPlanned` with gravity/platform assumptions, so we do not bake in no-gravity top-down assumptions everywhere.
+The first supported mode is `topDown`. The graph can also declare
+`sideScrollerPlanned` with explicit gravity/platform assumptions, so we do not
+bake in no-gravity top-down assumptions everywhere. If a mode appears in
+`supported`, its config block must be present enough for future systems to read
+the assumptions without guessing.

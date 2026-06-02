@@ -876,6 +876,20 @@ mod tests {
     }
 
     #[test]
+    fn sample_map_files_match_rust_samples() {
+        let village: TileMap =
+            serde_json::from_str(include_str!("../../../samples/maps/village.map.json"))
+                .expect("village sample should deserialize");
+        let interior: TileMap = serde_json::from_str(include_str!(
+            "../../../samples/maps/house-interior.map.json"
+        ))
+        .expect("interior sample should deserialize");
+
+        assert_eq!(village, sample_village_map());
+        assert_eq!(interior, sample_house_interior_map());
+    }
+
+    #[test]
     fn validation_rejects_unknown_placement_layer() {
         let mut map = sample_village_map();
         map.placements[0].layer_id = "missing".to_string();
@@ -924,6 +938,31 @@ mod tests {
             result,
             Err(TileMapValidationError::MissingCustomLayerRoleId { id }) if id == "weather"
         ));
+    }
+
+    #[test]
+    fn validation_allows_custom_layer_with_metadata_role() {
+        let mut map = sample_village_map();
+        map.layers.push(MapLayer {
+            id: "weather".to_string(),
+            name: "Weather".to_string(),
+            role: MapLayerRole::Custom,
+            order: 70,
+            visible_by_default: true,
+            locked_by_default: false,
+            opacity: 0.75,
+            metadata: MapLayerMetadata {
+                custom_role_id: Some("studio.weatherOverlay".to_string()),
+                tags: vec!["weather".to_string(), "overlay".to_string()],
+                properties: vec![MapLayerProperty {
+                    key: "previewBlend".to_string(),
+                    value: "screen".to_string(),
+                }],
+            },
+        });
+
+        map.validate()
+            .expect("custom layer with metadata role should validate");
     }
 
     #[test]

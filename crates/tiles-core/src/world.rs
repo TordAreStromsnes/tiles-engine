@@ -109,6 +109,9 @@ pub enum WorldGraphValidationError {
     MissingTopDownConfig {
         id: String,
     },
+    MissingSideScrollerConfig {
+        id: String,
+    },
     InvalidTopDownConfig {
         id: String,
     },
@@ -194,6 +197,10 @@ impl fmt::Display for WorldGraphValidationError {
             Self::MissingTopDownConfig { id } => write!(
                 formatter,
                 "world graph `{id}` needs top-down config when top-down is supported"
+            ),
+            Self::MissingSideScrollerConfig { id } => write!(
+                formatter,
+                "world graph `{id}` needs side-scroller config when side-scroller is planned"
             ),
             Self::InvalidTopDownConfig { id } => {
                 write!(formatter, "world graph `{id}` has invalid top-down config")
@@ -413,6 +420,13 @@ fn validate_game_mode(
                 id: world_id.to_string(),
             });
         }
+    }
+
+    if supported.contains(&WorldGameMode::SideScrollerPlanned) && game_mode.side_scroller.is_none()
+    {
+        return Err(WorldGraphValidationError::MissingSideScrollerConfig {
+            id: world_id.to_string(),
+        });
     }
 
     if let Some(config) = &game_mode.side_scroller {
@@ -654,6 +668,16 @@ mod tests {
     }
 
     #[test]
+    fn sample_village_world_graph_file_matches_rust_sample() {
+        let world: WorldGraphDocument = serde_json::from_str(include_str!(
+            "../../../samples/worlds/starter-village.world.json"
+        ))
+        .expect("sample world graph should deserialize");
+
+        assert_eq!(world, sample_village_world_graph());
+    }
+
+    #[test]
     fn world_graph_schema_is_valid_json_document() {
         let schema: Value = serde_json::from_str(include_str!(
             "../../../schemas/tiles-world-graph.schema.json"
@@ -698,6 +722,20 @@ mod tests {
             }) if transition_id == "transition.village-to-house"
                 && map_id == "map.house-interior"
                 && spawn_id == "spawn.missing"
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_missing_side_scroller_config_when_supported() {
+        let mut world = sample_village_world_graph();
+        world.game_mode.side_scroller = None;
+
+        let result = world.validate();
+
+        assert!(matches!(
+            result,
+            Err(WorldGraphValidationError::MissingSideScrollerConfig { id })
+                if id == "world.starter-village"
         ));
     }
 }
