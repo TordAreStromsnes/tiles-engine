@@ -25,4 +25,8 @@ Missing direction requirements are treated like `any`, so a center/fallback rule
 
 ## Starter Intent
 
-The starter catalog demonstrates grass-water edges and corners plus grass-path transitions. It stays intentionally small: the generated PNG only needs placeholder center tiles in MVP, while the rule metadata defines how richer edge/corner/inner-corner frames can be added without changing map data or procedural generation APIs.
+The starter catalog demonstrates grass-water edges, outside corners,
+diagonal-driven inner corners, and grass-path transitions. It stays
+intentionally small: the generated PNG only needs placeholder center tiles in
+MVP, while the rule metadata defines how richer edge/corner/inner-corner frames
+can be added without changing map data or procedural generation APIs.
