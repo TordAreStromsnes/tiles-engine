@@ -973,6 +973,49 @@ h1 {
   margin-top: 18px;
 }
 
+.animation-source-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.animation-source-banner div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.animation-source-banner span {
+  min-width: 0;
+  overflow: hidden;
+  color: #354656;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.animation-source-action {
+  min-height: 34px;
+  padding: 7px 10px;
+  color: #0e2536;
+  background: #ffffff;
+  border: 1px solid #8da1b2;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.animation-source-action:hover {
+  background: #e8eff5;
+  border-color: #52697c;
+}
+
 .animation-section {
   display: grid;
   gap: 10px;
