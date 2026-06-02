@@ -956,6 +956,43 @@ mod tests {
     }
 
     #[test]
+    fn guide_intro_dialogue_walks_linear_mvp_sequence() {
+        let dialogue = sample_guide_intro_dialogue_asset();
+        let mut current_node_id = dialogue.start_node_id.as_str();
+        let mut visited_node_ids = Vec::new();
+
+        loop {
+            let node = dialogue
+                .nodes
+                .iter()
+                .find(|node| node.id == current_node_id)
+                .expect("linear dialogue node should exist");
+
+            assert!(
+                node.choices.is_empty(),
+                "linear MVP guide dialogue should not require choice handling"
+            );
+            visited_node_ids.push(node.id.as_str());
+
+            if let Some(next_node_id) = node.next_node_id.as_deref() {
+                current_node_id = next_node_id;
+            } else {
+                break;
+            }
+        }
+
+        assert_eq!(
+            visited_node_ids,
+            ["node.greeting", "node.directions", "node.end"]
+        );
+        assert!(dialogue.nodes[2]
+            .pages
+            .iter()
+            .flat_map(|page| page.action_ids.iter())
+            .any(|action_id| action_id == "action.flag.metGuide"));
+    }
+
+    #[test]
     fn sample_guide_intro_dialogue_validates_against_actions() {
         let dialogue = sample_guide_intro_dialogue_asset();
         let actions = sample_trigger_action_document();
@@ -973,6 +1010,46 @@ mod tests {
         dialogue
             .validate_with_action_document(&actions)
             .expect("branching dialogue should validate against typed state");
+    }
+
+    #[test]
+    fn branching_dialogue_fixture_represents_choices_conditions_and_action_hooks() {
+        let dialogue = sample_branching_dialogue_asset();
+        let question_node = dialogue
+            .nodes
+            .iter()
+            .find(|node| node.id == "node.question")
+            .expect("branching question node should exist");
+
+        assert_eq!(question_node.choices.len(), 2);
+
+        let ask_house = question_node
+            .choices
+            .iter()
+            .find(|choice| choice.id == "choice.ask-house")
+            .expect("ask-house choice should exist");
+        assert_eq!(ask_house.target_node_id.as_deref(), Some("node.house"));
+        assert!(ask_house
+            .action_ids
+            .iter()
+            .any(|action_id| action_id == "action.flag.metGuide"));
+
+        let goodbye = question_node
+            .choices
+            .iter()
+            .find(|choice| choice.id == "choice.goodbye")
+            .expect("goodbye choice should exist");
+        assert_eq!(goodbye.target_node_id.as_deref(), Some("node.goodbye"));
+        assert_eq!(goodbye.conditions.len(), 1);
+        assert!(matches!(
+            &goodbye.conditions[0],
+            DialogueCondition {
+                variable,
+                operator: DialogueConditionOperator::Equals,
+                value: VariableValue::Boolean { value: true },
+            } if variable.variable_id == "flag.metGuide"
+                && matches!(variable.scope, VariableScope::Player)
+        ));
     }
 
     #[test]
