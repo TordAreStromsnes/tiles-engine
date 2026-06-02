@@ -42,6 +42,11 @@ use. When it is true, validation rejects capability flags for:
 The MVP baker can start with integer-pixel translation and uniform scale without
 destroying future flexibility in the format.
 
+When `pixelSafeMvp` is false, rigs may declare future transform support such as
+non-uniform scale, rotation, or skew. The data can round-trip and validate, but
+the first pixel baker must continue to reject those capabilities until a later
+renderer/baker issue implements them deliberately.
+
 ## Limits
 
 - No inverse kinematics.

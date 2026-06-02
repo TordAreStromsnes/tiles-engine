@@ -510,6 +510,23 @@ mod tests {
     }
 
     #[test]
+    fn sample_humanoid_semantic_rig_carries_parented_transform_parts() {
+        let rig = sample_humanoid_semantic_rig();
+        let head = rig
+            .parts
+            .iter()
+            .find(|part| part.part_id == "head")
+            .expect("sample rig should include a head part");
+
+        assert_eq!(head.parent_part_id.as_deref(), Some("body"));
+        assert_eq!(head.transform.translation, Point2 { x: 0.0, y: 0.0 });
+        assert_eq!(head.transform.scale, Point2 { x: 1.0, y: 1.0 });
+        assert_eq!(head.transform.rotation_degrees, 0.0);
+        assert_eq!(head.transform.skew, Point2 { x: 0.0, y: 0.0 });
+        assert_eq!(head.direction_offsets.len(), 5);
+    }
+
+    #[test]
     fn sample_humanoid_semantic_rig_round_trips_json() {
         let rig = sample_humanoid_semantic_rig();
         let json = serde_json::to_string_pretty(&rig).expect("rig should serialize");
@@ -558,6 +575,18 @@ mod tests {
             result,
             Err(SemanticRigValidationError::PixelSafeMvpAllowsUnsupportedTransforms)
         ));
+    }
+
+    #[test]
+    fn validation_allows_future_non_pixel_safe_transform_capabilities() {
+        let mut rig = sample_humanoid_semantic_rig();
+        rig.bake_capabilities.pixel_safe_mvp = false;
+        rig.bake_capabilities.supports_non_uniform_scale = true;
+        rig.bake_capabilities.supports_rotation = true;
+        rig.bake_capabilities.supports_skew = true;
+
+        rig.validate()
+            .expect("non-pixel-safe future capability profile should validate");
     }
 
     #[test]
