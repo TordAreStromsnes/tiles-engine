@@ -550,6 +550,24 @@ mod tests {
     }
 
     #[test]
+    fn playtest_storage_rejects_unsafe_project_id_segments() {
+        let error = RuntimeSaveStorageAdapter::playtest_for_platform(
+            RuntimeSavePlatform::Linux,
+            Path::new(".cache"),
+            "../my-game",
+        )
+        .expect_err("path-like project id should be rejected");
+
+        assert!(matches!(
+            error,
+            RuntimeSaveStorageError::InvalidPathSegment {
+                field: "projectId",
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn playtest_and_exported_storage_roots_are_distinct() {
         let playtest = RuntimeSaveStorageAdapter::playtest_for_platform(
             RuntimeSavePlatform::Linux,
