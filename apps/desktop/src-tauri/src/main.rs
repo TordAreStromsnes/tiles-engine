@@ -3798,6 +3798,27 @@ mod tests {
     }
 
     #[test]
+    fn delete_runtime_save_slot_removes_invalid_save_file() {
+        let storage_path = std::env::temp_dir().join(format!(
+            "tiles-engine-save-delete-invalid-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&storage_path);
+        fs::create_dir_all(&storage_path).expect("storage root should be created");
+        let invalid_path = storage_path.join("slot-7.runtime-save.json");
+        fs::write(&invalid_path, b"{ invalid json").expect("invalid save should write");
+
+        let deleted =
+            delete_runtime_save_slot_from(&storage_path, "slot-7").expect("slot should delete");
+        let _ = fs::remove_dir_all(&storage_path);
+
+        assert!(deleted.ok);
+        assert!(!deleted.slot.exists);
+        assert!(deleted.slot.invalid_reason.is_none());
+        assert!(deleted.message.contains("Deleted playtest save"));
+    }
+
+    #[test]
     fn reset_runtime_save_slots_removes_project_save_files() {
         let storage_path = std::env::temp_dir().join(format!(
             "tiles-engine-save-reset-test-{}",
