@@ -1539,6 +1539,8 @@ fn content_hash(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use serde_json::Value;
 
     use super::*;
@@ -1569,6 +1571,54 @@ mod tests {
             .dialogue
             .validate_with_action_document(&generated.actions)
             .is_ok());
+    }
+
+    #[test]
+    fn generated_switch_map_actions_target_world_spawns() {
+        let generated = generate_top_down_starter_world_project(
+            &sample_top_down_starter_world_generation_request(),
+        )
+        .expect("starter world should generate");
+        let map_ids = generated
+            .world
+            .maps
+            .iter()
+            .map(|map| map.map_id.as_str())
+            .collect::<HashSet<_>>();
+        let spawn_keys = generated
+            .world
+            .maps
+            .iter()
+            .flat_map(|map| {
+                map.spawns
+                    .iter()
+                    .map(|spawn| (map.map_id.as_str(), spawn.id.as_str()))
+            })
+            .collect::<HashSet<_>>();
+        let switch_actions = generated
+            .actions
+            .actions
+            .iter()
+            .filter_map(|action| match &action.action {
+                TriggerActionKind::SwitchMap {
+                    map_id,
+                    spawn_id: Some(spawn_id),
+                } => Some((action.id.as_str(), map_id.as_str(), spawn_id.as_str())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(switch_actions.len(), 4);
+        for (action_id, map_id, spawn_id) in switch_actions {
+            assert!(
+                map_ids.contains(map_id),
+                "switch action `{action_id}` should target a generated map"
+            );
+            assert!(
+                spawn_keys.contains(&(map_id, spawn_id)),
+                "switch action `{action_id}` should target a generated spawn"
+            );
+        }
     }
 
     #[test]
