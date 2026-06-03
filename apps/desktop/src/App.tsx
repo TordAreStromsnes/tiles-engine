@@ -5412,6 +5412,15 @@ function creatorGuidanceForDiagnostic(
     };
   }
 
+  if (diagnostic.code === "safetyBudgetProfileInvalid") {
+    return {
+      id: "budget-profile-invalid",
+      title: "Choose a valid budget profile",
+      body: "Switch the project template back to a known budget profile before launching or exporting.",
+      target: diagnostic.field,
+    };
+  }
+
   if (diagnostic.code === "snapshotSourceMissing") {
     return {
       id: "source-metadata",
@@ -5425,6 +5434,15 @@ function creatorGuidanceForDiagnostic(
       id: "source-rects",
       title: "Refresh sprite atlas metadata",
       body: "Reimport or rebake sprites so atlas rectangles are available for accurate budget estimates.",
+    };
+  }
+
+  if (diagnostic.code === "experimentalMayOverloadHardware") {
+    return {
+      id: "experimental-budget",
+      title: "Use experimental budgets intentionally",
+      body: "Stay on the standard profile while building normal loops, then use experimental budgets only for deliberate stress tests.",
+      target: "experimental profile",
     };
   }
 
@@ -5544,6 +5562,29 @@ function SystemInspector({
         <dt>Playtest launcher</dt>
         <dd className={`preview-launch-message preview-launch-${previewLaunchState}`}>
           {previewLaunchMessage}
+        </dd>
+      </div>
+      <div>
+        <dt>Playtest gate</dt>
+        <dd>
+          <dl className="budget-grid" aria-label="Playtest validation summary">
+            <div>
+              <dt>Launch</dt>
+              <dd>{previewValidation.launchAllowed ? "Allowed" : "Blocked"}</dd>
+            </div>
+            <div>
+              <dt>Errors</dt>
+              <dd>{previewValidation.errorCount}</dd>
+            </div>
+            <div>
+              <dt>Warnings</dt>
+              <dd>{previewValidation.warningCount}</dd>
+            </div>
+            <div>
+              <dt>Profile</dt>
+              <dd>{previewValidation.safetyBudgetProfileId}</dd>
+            </div>
+          </dl>
         </dd>
       </div>
       <div>
