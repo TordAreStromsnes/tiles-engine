@@ -590,6 +590,25 @@ mod tests {
     }
 
     #[test]
+    fn occluded_entity_light_query_uses_reduced_level() {
+        let blocked = sample_flashlight_light_query_world();
+        let mut unblocked = blocked.clone();
+        unblocked.occluders.clear();
+        let entity = RuntimeLightQueryEntity {
+            entity_id: "entity.sneaking-player".to_string(),
+            position: position(4.0, 0.0, 0.0),
+        };
+
+        let blocked_level = blocked.light_level_at(entity.position).total_level;
+        let unblocked_level = unblocked.light_level_at(entity.position).total_level;
+        let threshold = (blocked_level + unblocked_level) * 0.5;
+
+        assert!(blocked_level < unblocked_level);
+        assert!(unblocked.is_entity_in_light(&entity, threshold));
+        assert!(!blocked.is_entity_in_light(&entity, threshold));
+    }
+
+    #[test]
     fn sample_fixture_round_trips_json() {
         let world: RuntimeLightQueryWorld = serde_json::from_str(include_str!(
             "../../../samples/lights/light-query-world.json"
