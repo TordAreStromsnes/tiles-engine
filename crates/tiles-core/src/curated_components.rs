@@ -1041,6 +1041,90 @@ mod tests {
     }
 
     #[test]
+    fn sample_curated_component_file_matches_rust_sample() {
+        let document: CuratedComponentDocument = serde_json::from_str(include_str!(
+            "../../../samples/components/starter-environment.component-rules.json"
+        ))
+        .expect("sample component document should deserialize");
+
+        assert_eq!(document, sample_curated_component_document());
+    }
+
+    #[test]
+    fn engine_component_vocabulary_includes_mvp_behavior_ids() {
+        assert_eq!(
+            ENGINE_COMPONENT_IDS,
+            [
+                "flammable",
+                "burning",
+                "extinguisher",
+                "lightEmitter",
+                "lightOccluder",
+                "interactable",
+                "inventoryItem",
+                "transitionTrigger",
+                "damageOnContact",
+            ]
+        );
+    }
+
+    #[test]
+    fn sample_curated_components_cover_environment_intents() {
+        let document = sample_curated_component_document();
+        let component_ids = document
+            .bindings
+            .iter()
+            .flat_map(|binding| binding.components.iter())
+            .filter_map(|component| match &component.reference {
+                CuratedComponentReference::Engine { component_id } => Some(component_id.as_str()),
+                CuratedComponentReference::FutureCustom { .. } => None,
+            })
+            .collect::<HashSet<_>>();
+
+        for component_id in [
+            "flammable",
+            "extinguisher",
+            "lightEmitter",
+            "lightOccluder",
+            "interactable",
+        ] {
+            assert!(
+                component_ids.contains(component_id),
+                "sample should include `{component_id}` intent"
+            );
+        }
+
+        let fire_rule = document
+            .rules
+            .iter()
+            .find(|rule| rule.id == "rule.curated.fire.ignite-flammable")
+            .expect("fire rule should exist");
+        assert!(fire_rule.outcomes.iter().any(|outcome| matches!(
+            outcome,
+            CuratedRuleOutcome::AddComponent { component }
+                if matches!(
+                    &component.properties,
+                    CuratedComponentProperties::Burning {
+                        burned_variant_asset_id: Some(asset_id),
+                        ..
+                    } if asset_id == "sprite.wooden-crate.burned"
+                )
+        )));
+
+        let water_rule = document
+            .rules
+            .iter()
+            .find(|rule| rule.id == "rule.curated.water.extinguish-burning")
+            .expect("water rule should exist");
+        assert!(water_rule.outcomes.iter().any(|outcome| matches!(
+            outcome,
+            CuratedRuleOutcome::RemoveComponent {
+                component: CuratedComponentReference::Engine { component_id }
+            } if component_id == "burning"
+        )));
+    }
+
+    #[test]
     fn curated_component_schema_is_valid_json_document() {
         let schema: Value = serde_json::from_str(include_str!(
             "../../../schemas/tiles-curated-components.schema.json"
