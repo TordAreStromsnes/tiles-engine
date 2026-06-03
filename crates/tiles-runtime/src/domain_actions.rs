@@ -689,6 +689,33 @@ mod tests {
     }
 
     #[test]
+    fn event_outputs_follow_declared_action_order() {
+        let mut runtime = RuntimePreview::sample().expect("runtime should load");
+        let mut evaluator = RuntimeDomainActionEvaluator::sample().expect("evaluator should load");
+
+        let evaluation = evaluator.evaluate_event_id(&mut runtime, "event.guide.dialogue");
+        let action_ids = evaluation
+            .outputs
+            .iter()
+            .map(|output| match output {
+                RuntimeDomainActionOutput::ShowDialogue { action_id, .. }
+                | RuntimeDomainActionOutput::SetVariable { action_id, .. }
+                | RuntimeDomainActionOutput::SetLayer { action_id, .. }
+                | RuntimeDomainActionOutput::SpawnParticle { action_id, .. }
+                | RuntimeDomainActionOutput::GiveItemPlaceholder { action_id, .. }
+                | RuntimeDomainActionOutput::Unsupported { action_id, .. } => action_id.as_str(),
+                RuntimeDomainActionOutput::SwitchMap(switch) => switch.action_id.as_str(),
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            action_ids,
+            ["action.dialogue.guide", "action.flag.metGuide"]
+        );
+        assert!(evaluation.diagnostics.is_empty());
+    }
+
+    #[test]
     fn enter_area_layer_action_updates_runtime_layers() {
         let mut runtime = RuntimePreview::sample().expect("runtime should load");
         let mut evaluator = RuntimeDomainActionEvaluator::sample().expect("evaluator should load");
