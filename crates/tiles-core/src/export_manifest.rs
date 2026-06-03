@@ -937,6 +937,30 @@ mod tests {
     }
 
     #[test]
+    fn license_policy_uses_export_time_distribution_override() {
+        let mut manifest = sample_export_manifest();
+        manifest.distribution.project_default_mode = ExportDistributionMode::PrivatePlaytest;
+        manifest.distribution.export_override_mode = Some(ExportDistributionMode::PublicCommercial);
+        manifest.included_assets[0]
+            .license
+            .as_mut()
+            .expect("sample has license")
+            .commercial_use_allowed = Some(false);
+
+        assert_eq!(
+            manifest.effective_distribution_mode(),
+            ExportDistributionMode::PublicCommercial
+        );
+        assert!(matches!(
+            manifest.validate(),
+            Err(ExportManifestValidationError::LicensePolicyBlocker {
+                code: ExportLicensePolicyCode::CommercialUseNotAllowedForDistribution,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn validation_rejects_duplicate_included_asset_ids() {
         let mut manifest = sample_export_manifest();
         manifest.included_assets[1].asset_id = manifest.included_assets[0].asset_id.clone();
