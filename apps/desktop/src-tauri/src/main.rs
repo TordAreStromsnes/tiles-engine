@@ -4831,6 +4831,33 @@ mod tests {
     }
 
     #[test]
+    fn blocked_playtest_launch_reports_no_snapshot_artifacts() {
+        let scene = tiles_core::sample_village_scene();
+        let mut snapshot = preview_snapshot_for_launch(&scene);
+        snapshot.scene.grid.columns = 0;
+        let validation = validate_playtest_snapshot_for_launch(&snapshot);
+
+        assert!(!validation.launch_allowed);
+
+        let launch = blocked_preview_launch(
+            Some(&snapshot),
+            validation,
+            "Native playtest blocked by snapshot validation diagnostics.",
+            evaluate_playtest_domain_flow(&scene),
+        );
+
+        assert!(!launch.launched);
+        assert_eq!(launch.process_id, 0);
+        assert!(launch.command.is_empty());
+        assert!(launch.snapshot_root.is_empty());
+        assert!(launch.snapshot_path.is_empty());
+        assert_eq!(launch.snapshot_schema_version, snapshot.schema_version);
+        assert!(!launch.snapshot_is_temporary);
+        assert_eq!(launch.cleaned_snapshot_count, 0);
+        assert!(launch.validation.error_count > 0);
+    }
+
+    #[test]
     fn missing_native_preview_binary_returns_clear_error() {
         let scene = tiles_core::sample_village_scene();
         let error = launch_native_preview_from(
