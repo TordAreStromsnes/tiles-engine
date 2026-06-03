@@ -609,6 +609,14 @@ impl RuntimeAssetInstanceDelta {
         )?;
         require_non_empty("deltas.assetInstances.contentHash", &self.content_hash)?;
         validate_optional_non_empty("deltas.assetInstances.mapId", self.map_id.as_deref())?;
+
+        if self.map_id.is_none() && self.visible.is_none() && self.state_flags.is_empty() {
+            return Err(RuntimeSaveDeltaValidationError::EmptyDelta {
+                collection: "asset instance",
+                id: self.instance_id.clone(),
+            });
+        }
+
         validate_state_flags("deltas.assetInstances.stateFlags", &self.state_flags)
     }
 }
@@ -1202,6 +1210,20 @@ mod tests {
             save.validate(),
             Err(RuntimeSaveDeltaValidationError::InvalidOpacity { map_id, layer_id })
                 if map_id == "map.village" && layer_id == "roof"
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_empty_asset_instance_delta() {
+        let mut save = sample_runtime_save_delta();
+        save.deltas.asset_instances[0].map_id = None;
+        save.deltas.asset_instances[0].visible = None;
+        save.deltas.asset_instances[0].state_flags.clear();
+
+        assert!(matches!(
+            save.validate(),
+            Err(RuntimeSaveDeltaValidationError::EmptyDelta { collection, id })
+                if collection == "asset instance" && id == "asset-instance.torch.1"
         ));
     }
 }
