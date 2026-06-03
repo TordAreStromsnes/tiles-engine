@@ -412,6 +412,63 @@ mod tests {
     }
 
     #[test]
+    fn starter_template_records_defaults_and_generated_asset_provenance() {
+        let generated = create_project_from_template(&ProjectTemplateCreationRequest {
+            project_id: "top-down-test".to_string(),
+            project_name: "Top Down Test".to_string(),
+            template_id: TOP_DOWN_ADVENTURE_STARTER_TEMPLATE_ID.to_string(),
+        })
+        .expect("starter template should generate");
+        let template = generated
+            .project
+            .manifest
+            .template
+            .as_ref()
+            .expect("starter project should record template provenance");
+
+        assert_eq!(
+            template.movement_model.as_str(),
+            TOP_DOWN_GRID_FOUR_WAY_MOVEMENT_MODEL
+        );
+        assert_eq!(
+            template.safety_budget_profile_id,
+            STANDARD_TOP_DOWN_SAFETY_BUDGET_PROFILE_ID
+        );
+        assert_eq!(
+            generated.template.character_views,
+            starter_character_views()
+        );
+
+        for asset_id in [
+            "sprite.hero.generated-placeholder",
+            "sprite.starter.terrain-source",
+            "rule.starter.terrain-auto-tiles",
+        ] {
+            let asset = generated
+                .project
+                .asset_registry
+                .assets
+                .iter()
+                .find(|asset| asset.id == asset_id)
+                .expect("starter asset should exist");
+            let provenance = asset
+                .provenance
+                .as_ref()
+                .expect("starter asset should record generator provenance");
+            let recipe_path = provenance
+                .generator_recipe_path
+                .as_deref()
+                .expect("starter asset should link to its project-local recipe");
+
+            assert!(!asset.source.starts_with("builtin:"));
+            assert!(!asset.source.contains("://"));
+            assert!(recipe_path.starts_with("generators/"));
+            assert!(generated.files.iter().any(|file| file.path == asset.source));
+            assert!(generated.files.iter().any(|file| file.path == recipe_path));
+        }
+    }
+
+    #[test]
     fn empty_template_generates_manifest_and_registry_only() {
         let generated = create_project_from_template(&ProjectTemplateCreationRequest {
             project_id: "empty-top-down".to_string(),
