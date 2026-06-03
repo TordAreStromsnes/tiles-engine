@@ -508,6 +508,87 @@ mod tests {
     }
 
     #[test]
+    fn standard_profile_accepts_limits_and_reports_all_exceeded_domains() {
+        let profile = standard_runtime_safety_budget_profile();
+        let limits = profile.limits.clone();
+        let at_limit = RuntimeSafetyBudgetUsage {
+            texture_dimension_px: limits.max_texture_dimension_px,
+            atlas_dimension_px: limits.max_atlas_dimension_px,
+            map_cells: limits.max_map_cells,
+            entities_per_map: limits.max_entities_per_map,
+            active_particles: limits.max_active_particles,
+            memory_estimate_mb: limits.max_memory_estimate_mb,
+            light_emitters: limits.max_light_emitters,
+            rule_evaluations_per_tick: limits.max_rule_evaluations_per_tick,
+        };
+
+        let check = profile.check_usage(&at_limit);
+
+        assert!(check.within_budget);
+        assert!(check.violations.is_empty());
+
+        let over_limit = RuntimeSafetyBudgetUsage {
+            texture_dimension_px: limits.max_texture_dimension_px + 1,
+            atlas_dimension_px: limits.max_atlas_dimension_px + 1,
+            map_cells: limits.max_map_cells + 1,
+            entities_per_map: limits.max_entities_per_map + 1,
+            active_particles: limits.max_active_particles + 1,
+            memory_estimate_mb: limits.max_memory_estimate_mb + 1,
+            light_emitters: limits.max_light_emitters + 1,
+            rule_evaluations_per_tick: limits.max_rule_evaluations_per_tick + 1,
+        };
+        let check = profile.check_usage(&over_limit);
+        let violations = check
+            .violations
+            .iter()
+            .map(|violation| (violation.field.as_str(), violation.actual, violation.limit))
+            .collect::<Vec<_>>();
+
+        assert!(!check.within_budget);
+        assert_eq!(
+            violations,
+            vec![
+                (
+                    "textureDimensionPx",
+                    limits.max_texture_dimension_px + 1,
+                    limits.max_texture_dimension_px
+                ),
+                (
+                    "atlasDimensionPx",
+                    limits.max_atlas_dimension_px + 1,
+                    limits.max_atlas_dimension_px
+                ),
+                ("mapCells", limits.max_map_cells + 1, limits.max_map_cells),
+                (
+                    "entitiesPerMap",
+                    limits.max_entities_per_map + 1,
+                    limits.max_entities_per_map
+                ),
+                (
+                    "activeParticles",
+                    limits.max_active_particles + 1,
+                    limits.max_active_particles
+                ),
+                (
+                    "memoryEstimateMb",
+                    limits.max_memory_estimate_mb + 1,
+                    limits.max_memory_estimate_mb
+                ),
+                (
+                    "lightEmitters",
+                    limits.max_light_emitters + 1,
+                    limits.max_light_emitters
+                ),
+                (
+                    "ruleEvaluationsPerTick",
+                    limits.max_rule_evaluations_per_tick + 1,
+                    limits.max_rule_evaluations_per_tick
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn experimental_profile_carries_warning() {
         let profile =
             runtime_safety_budget_profile_by_id(EXPERIMENTAL_RUNTIME_SAFETY_BUDGET_PROFILE_ID)
