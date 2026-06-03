@@ -1301,6 +1301,29 @@ mod tests {
     }
 
     #[test]
+    fn sample_project_history_represents_local_hybrid_retention_contract() {
+        let history = sample_project_history_document();
+
+        assert_eq!(
+            history.storage_profile,
+            ProjectHistoryStorageProfile::LocalAppManaged
+        );
+        assert!(history.retention.keep_last_actions > 0);
+        assert!(history.retention.keep_hourly_snapshots_for_hours > 0);
+        assert!(history.retention.keep_daily_snapshots_for_days > 0);
+        assert!(history.retention.max_storage_megabytes > 0);
+        assert!(history.entries.iter().any(|entry| {
+            entry.storage.kind == ProjectHistoryEntryStorageKind::FullSnapshot
+                && entry.storage.snapshot_path.is_some()
+        }));
+        assert!(history.entries.iter().any(|entry| {
+            entry.storage.kind == ProjectHistoryEntryStorageKind::Delta
+                && entry.storage.delta_path.is_some()
+                && !entry.changed_files.is_empty()
+        }));
+    }
+
+    #[test]
     fn project_history_schema_is_valid_json_document() {
         let schema: Value = serde_json::from_str(include_str!(
             "../../../schemas/tiles-project-history.schema.json"
