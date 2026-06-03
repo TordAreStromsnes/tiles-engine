@@ -247,7 +247,10 @@ mod tests {
     use tiles_renderer::{default_preview_scene, preview_snapshot};
 
     use super::*;
-    use crate::standard_runtime_safety_budget_profile;
+    use crate::{
+        runtime_safety_budget_profile_by_id, standard_runtime_safety_budget_profile,
+        EXPERIMENTAL_RUNTIME_SAFETY_BUDGET_PROFILE_ID,
+    };
 
     #[test]
     fn valid_preview_snapshot_allows_launch() {
@@ -293,6 +296,23 @@ mod tests {
             .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.code == "snapshotSourceMissing"));
+    }
+
+    #[test]
+    fn experimental_budget_warnings_do_not_block_launch() {
+        let snapshot = preview_snapshot(&default_preview_scene(), 0.0);
+        let profile =
+            runtime_safety_budget_profile_by_id(EXPERIMENTAL_RUNTIME_SAFETY_BUDGET_PROFILE_ID)
+                .expect("experimental profile should exist");
+
+        let report = validate_playtest_snapshot(&snapshot, &profile);
+
+        assert!(report.launch_allowed);
+        assert_eq!(report.error_count, 0);
+        assert_eq!(report.safety_budget_profile_id, profile.id);
+        assert!(report.diagnostics.iter().any(|diagnostic| diagnostic.code
+            == "experimentalMayOverloadHardware"
+            && diagnostic.severity == PlaytestDiagnosticSeverity::Warning));
     }
 
     #[test]
