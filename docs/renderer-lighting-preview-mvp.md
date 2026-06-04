@@ -4,7 +4,8 @@ Issue: #192
 
 This slice connects the runtime lighting query shape from
 [runtime-lighting-query-mvp.md](runtime-lighting-query-mvp.md) to the native
-preview renderer. It is a debug preview path, not the final lighting model.
+preview renderer. Issue #214 adds the first GPU-oriented light-mask pass while
+keeping the older debug overlay available for diagnostics.
 
 ## Snapshot Payload
 
@@ -25,32 +26,37 @@ the current scene-to-preview projection.
 
 ## Native Preview Path
 
-The native preview draws three passes:
+The native preview draws three default passes:
 
 1. Scene sprites.
-2. Lighting debug overlay.
+2. GPU light mask.
 3. Editor overlays.
 
-`preview_lighting_overlay_batch` converts point lights into concentric tinted
-quads, cone lights into deterministic beam segments, occluders into dark overlay
-quads, and probes into small brightness markers. This uses the existing
-`preview.overlay` atlas so the first path stays simple and inspectable.
+`PreviewGpuLightMaskBatch::from_lighting` packs enabled point and cone lights
+into clip-space quads with color, intensity, radius, falloff, direction, and cone
+angle metadata. The native preview uploads those instances into a dedicated WGPU
+buffer and uses a fragment shader to compute circular point attenuation and cone
+attenuation per pixel. Ambient light is represented as a full-screen mask quad.
+
+Set `TILES_PREVIEW_LIGHTING_DEBUG=1` to add the previous CPU debug overlay after
+the GPU mask pass. `preview_lighting_overlay_batch` still converts point lights
+into concentric tinted quads, cone lights into deterministic beam segments,
+occluders into dark overlay quads, and probes into small brightness markers.
 
 ## Known Approximation
 
-- Point lights are square overlay glows, not circular masks.
-- Cone lights are axis-aligned bounding quads along the beam direction, not
-  rotated geometry.
-- Occluders are visual markers only; they do not cast renderer shadows yet.
+- Point and cone lights render as shader masks inside instanced bounding quads,
+  not as a final HDR/post-process lighting model.
+- Occluders remain diagnostic markers only; they do not cast renderer shadows
+  yet.
 - Probe markers show the runtime query result, but the overlay blend itself does
   not recompute occlusion.
 
 ## Deferred GPU Work
 
-The payload is intentionally renderer-facing data rather than editor DOM state,
-so it can feed a later GPU light mask or fragment shader pass. Deferred work:
+The payload is intentionally renderer-facing data rather than editor DOM state.
+Deferred work:
 
-- #214: GPU light-mask pass with circular and cone attenuation.
 - #215: Shadow/occlusion sampling from runtime occluders.
 - Blend mode/art-direction controls for final game lighting.
 - Editor controls for authoring and debugging lights in-scene.

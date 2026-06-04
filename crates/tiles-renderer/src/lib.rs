@@ -37,6 +37,7 @@ pub enum RenderCapability {
     Cameras,
     EditorOverlays,
     NativePreviewWindow,
+    GpuLightMaskPreview,
     LightingPlanned,
     ParticlesPlanned,
 }
@@ -787,6 +788,32 @@ pub enum PreviewLightFalloff {
     InverseSquared,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewGpuLightMaskBatch {
+    pub ambient_color: [f32; 3],
+    pub ambient_intensity: f32,
+    pub lights: Vec<PreviewGpuLightMaskInstance>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewGpuLightMaskInstance {
+    pub id: String,
+    pub kind: PreviewGpuLightMaskKind,
+    pub center_clip: [f32; 2],
+    pub quad_scale_clip: [f32; 2],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub falloff: PreviewLightFalloff,
+    pub direction_unit: [f32; 2],
+    pub cone_half_angle_cos: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewGpuLightMaskKind {
+    Point,
+    Cone,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewLightOccluder {
@@ -930,6 +957,53 @@ impl PreviewLighting {
     pub fn enabled_light_count(&self) -> usize {
         self.lights.iter().filter(|light| light.enabled).count()
     }
+}
+
+impl PreviewGpuLightMaskBatch {
+    pub fn from_lighting(lighting: &PreviewLighting, camera: &Camera2d) -> Self {
+        Self {
+            ambient_color: lighting.ambient_color,
+            ambient_intensity: lighting.ambient_intensity.max(0.0),
+            lights: lighting
+                .lights
+                .iter()
+                .filter(|light| light.enabled)
+                .map(|light| PreviewGpuLightMaskInstance::from_light(light, camera))
+                .collect(),
+        }
+    }
+}
+
+impl PreviewGpuLightMaskInstance {
+    pub fn from_light(light: &PreviewLight, camera: &Camera2d) -> Self {
+        let radius = light.radius.max(0.0);
+        let direction_degrees = light.direction_degrees.unwrap_or(0.0).to_radians();
+        let direction_unit = [direction_degrees.cos(), direction_degrees.sin()];
+        let cone_half_angle_cos =
+            (light.cone_angle_degrees.unwrap_or(360.0).to_radians() * 0.5).cos();
+
+        Self {
+            id: light.id.clone(),
+            kind: match light.kind {
+                PreviewLightKind::Point => PreviewGpuLightMaskKind::Point,
+                PreviewLightKind::Cone => PreviewGpuLightMaskKind::Cone,
+            },
+            center_clip: camera.world_to_clip([light.position[0], light.position[1]]),
+            quad_scale_clip: camera.world_size_to_clip([radius * 2.0, radius * 2.0]),
+            color: light.color,
+            intensity: light.intensity.max(0.0),
+            falloff: light.falloff,
+            direction_unit,
+            cone_half_angle_cos,
+        }
+    }
+}
+
+pub fn preview_gpu_light_mask_batch(
+    lighting: &PreviewLighting,
+    camera: &Camera2d,
+) -> PreviewGpuLightMaskBatch {
+    PreviewGpuLightMaskBatch::from_lighting(lighting, camera)
 }
 
 impl PreviewLight {
@@ -2554,6 +2628,7 @@ pub fn native_renderer_plan() -> NativeRendererPlan {
             RenderCapability::Cameras,
             RenderCapability::EditorOverlays,
             RenderCapability::NativePreviewWindow,
+            RenderCapability::GpuLightMaskPreview,
             RenderCapability::LightingPlanned,
             RenderCapability::ParticlesPlanned,
         ],
@@ -3489,6 +3564,9 @@ mod tests {
             .capabilities
             .contains(&RenderCapability::NativePreviewWindow));
         assert!(plan
+            .capabilities
+            .contains(&RenderCapability::GpuLightMaskPreview));
+        assert!(plan
             .constraints
             .contains(&RendererConstraint::EmbeddedViewportDeferred));
     }
@@ -3673,6 +3751,50 @@ mod tests {
 
         assert!(cone_end.position[0] > cone_start.position[0]);
         assert!(cone_end.size[1] > cone_start.size[1]);
+    }
+
+    #[test]
+    fn preview_gpu_light_mask_batch_packs_enabled_point_and_cone_lights() {
+        let lighting = sample_preview_lighting();
+        let camera = preview_camera(&default_preview_scene());
+        let batch = preview_gpu_light_mask_batch(&lighting, &camera);
+
+        assert_eq!(batch.ambient_color, lighting.ambient_color);
+        assert_eq!(batch.ambient_intensity, lighting.ambient_intensity);
+        assert_eq!(batch.lights.len(), 2);
+
+        let point = batch
+            .lights
+            .iter()
+            .find(|light| light.id == "light.street-lamp")
+            .expect("point light should pack");
+        assert_eq!(point.kind, PreviewGpuLightMaskKind::Point);
+        assert_eq!(point.falloff, PreviewLightFalloff::Smooth);
+        assert_eq!(point.color, [1.0, 0.82, 0.55]);
+        assert!(point.quad_scale_clip[0] > 0.0);
+        assert!(point.quad_scale_clip[1] > 0.0);
+        assert_near(point.cone_half_angle_cos, -1.0);
+
+        let cone = batch
+            .lights
+            .iter()
+            .find(|light| light.id == "light.player-flashlight")
+            .expect("cone light should pack");
+        assert_eq!(cone.kind, PreviewGpuLightMaskKind::Cone);
+        assert_eq!(cone.direction_unit, [1.0, 0.0]);
+        assert!(cone.cone_half_angle_cos > 0.9);
+        assert!(cone.intensity > point.intensity);
+    }
+
+    #[test]
+    fn preview_gpu_light_mask_batch_skips_disabled_lights() {
+        let mut lighting = sample_preview_lighting();
+        lighting.lights[0].enabled = false;
+        let camera = preview_camera(&default_preview_scene());
+        let batch = preview_gpu_light_mask_batch(&lighting, &camera);
+
+        assert_eq!(batch.lights.len(), 1);
+        assert_eq!(batch.lights[0].id, "light.player-flashlight");
     }
 
     #[test]

@@ -11,10 +11,11 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use tiles_renderer::{
     default_preview_scene, preview_editor_overlay_batch, preview_editor_text_label_batch,
-    preview_lighting_overlay_batch, preview_snapshot, preview_sprite_batch,
-    preview_text_atlas_pixels, preview_texture_atlases, Camera2d, OverlayTextLayoutContext,
-    PreviewLighting, PreviewScene, PreviewSnapshot, SpriteBatch, TextureAtlas, TextureFilterMode,
-    TextureRect, PREVIEW_TEXT_ATLAS_ID,
+    preview_gpu_light_mask_batch, preview_lighting_overlay_batch, preview_snapshot,
+    preview_sprite_batch, preview_text_atlas_pixels, preview_texture_atlases, Camera2d,
+    OverlayTextLayoutContext, PreviewGpuLightMaskBatch, PreviewGpuLightMaskInstance,
+    PreviewGpuLightMaskKind, PreviewLightFalloff, PreviewLighting, PreviewScene, PreviewSnapshot,
+    SpriteBatch, TextureAtlas, TextureFilterMode, TextureRect, PREVIEW_TEXT_ATLAS_ID,
 };
 use wgpu::util::DeviceExt;
 use winit::{
@@ -85,6 +86,83 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     return textureSample(atlas_texture, atlas_sampler, fragment.uv) * fragment.color;
 }
 "#;
+const LIGHT_MASK_SHADER: &str = r#"
+struct VertexIn {
+    @location(0) position: vec2<f32>,
+    @location(1) offset: vec2<f32>,
+    @location(2) scale: vec2<f32>,
+    @location(3) color: vec4<f32>,
+    @location(4) params: vec4<f32>,
+    @location(5) direction: vec2<f32>,
+};
+
+struct VertexOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) params: vec4<f32>,
+    @location(3) direction: vec2<f32>,
+};
+
+@vertex
+fn vs_light_mask(vertex: VertexIn) -> VertexOut {
+    var out: VertexOut;
+    out.clip_position = vec4<f32>(vertex.position * vertex.scale + vertex.offset, 0.0, 1.0);
+    out.local = vertex.position * 2.0;
+    out.color = vertex.color;
+    out.params = vertex.params;
+    out.direction = vertex.direction;
+    return out;
+}
+
+fn falloff_strength(falloff_code: f32, normalized_distance: f32) -> f32 {
+    let remaining = clamp(1.0 - normalized_distance, 0.0, 1.0);
+
+    if falloff_code < 0.5 {
+        return remaining;
+    }
+
+    if falloff_code < 1.5 {
+        return remaining * remaining * (3.0 - 2.0 * remaining);
+    }
+
+    return remaining / (1.0 + normalized_distance * normalized_distance * 8.0);
+}
+
+@fragment
+fn fs_light_mask(fragment: VertexOut) -> @location(0) vec4<f32> {
+    let intensity = fragment.params.x;
+    let kind = fragment.params.y;
+    let falloff_code = fragment.params.z;
+    let cone_half_angle_cos = fragment.params.w;
+
+    if kind > 1.5 {
+        return vec4<f32>(fragment.color.rgb, clamp(intensity, 0.0, 1.0));
+    }
+
+    let distance_from_light = length(fragment.local);
+    if distance_from_light > 1.0 {
+        discard;
+    }
+
+    var cone_factor = 1.0;
+    if kind > 0.5 && distance_from_light > 0.001 {
+        let angle_match = dot(normalize(fragment.local), normalize(fragment.direction));
+        if angle_match < cone_half_angle_cos {
+            discard;
+        }
+
+        cone_factor = smoothstep(cone_half_angle_cos, min(1.0, cone_half_angle_cos + 0.08), angle_match);
+    }
+
+    let alpha = clamp(
+        intensity * falloff_strength(falloff_code, distance_from_light) * cone_factor,
+        0.0,
+        1.0,
+    );
+    return vec4<f32>(fragment.color.rgb, alpha);
+}
+"#;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -128,6 +206,34 @@ impl InstanceRaw {
     fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<InstanceRaw>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightMaskRaw {
+    offset: [f32; 2],
+    scale: [f32; 2],
+    color: [f32; 4],
+    params: [f32; 4],
+    direction: [f32; 2],
+}
+
+impl LightMaskRaw {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        1 => Float32x2,
+        2 => Float32x2,
+        3 => Float32x4,
+        4 => Float32x4,
+        5 => Float32x2
+    ];
+
+    fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<LightMaskRaw>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &Self::ATTRIBUTES,
         }
@@ -206,14 +312,17 @@ struct PreviewRenderer<'window> {
     size: PhysicalSize<u32>,
     camera: Camera2d,
     render_pipeline: wgpu::RenderPipeline,
+    light_mask_pipeline: wgpu::RenderPipeline,
     atlases: HashMap<String, TextureAtlas>,
     atlas_bind_groups: HashMap<String, wgpu::BindGroup>,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     instance_buffer: wgpu::Buffer,
+    light_mask_instance_buffer: wgpu::Buffer,
     lighting_instance_buffer: wgpu::Buffer,
     overlay_instance_buffer: wgpu::Buffer,
     index_count: u32,
+    lighting_debug_overlay: bool,
 }
 
 impl<'window> PreviewRenderer<'window> {
@@ -267,6 +376,10 @@ impl<'window> PreviewRenderer<'window> {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("tiles-preview-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SHADER)),
+        });
+        let light_mask_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tiles-preview-light-mask-shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(LIGHT_MASK_SHADER)),
         });
         let atlas_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -345,6 +458,53 @@ impl<'window> PreviewRenderer<'window> {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
+        let light_mask_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("tiles-preview-light-mask-pipeline-layout"),
+                bind_group_layouts: &[],
+                push_constant_ranges: &[],
+            });
+        let light_mask_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tiles-preview-light-mask-pipeline"),
+            layout: Some(&light_mask_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &light_mask_shader,
+                entry_point: "vs_light_mask",
+                buffers: &[Vertex::layout(), LightMaskRaw::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &light_mask_shader,
+                entry_point: "fs_light_mask",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
 
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("tiles-preview-quad-vertices"),
@@ -359,6 +519,12 @@ impl<'window> PreviewRenderer<'window> {
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tiles-preview-instances"),
             size: MAX_INSTANCES * std::mem::size_of::<InstanceRaw>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let light_mask_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tiles-preview-light-mask-instances"),
+            size: MAX_INSTANCES * std::mem::size_of::<LightMaskRaw>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -386,14 +552,17 @@ impl<'window> PreviewRenderer<'window> {
             size,
             camera,
             render_pipeline,
+            light_mask_pipeline,
             atlases,
             atlas_bind_groups,
             vertex_buffer,
             index_buffer,
             instance_buffer,
+            light_mask_instance_buffer,
             lighting_instance_buffer,
             overlay_instance_buffer,
             index_count: QUAD_INDICES.len() as u32,
+            lighting_debug_overlay: lighting_debug_overlay_enabled(),
         })
     }
 
@@ -416,8 +585,11 @@ impl<'window> PreviewRenderer<'window> {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let scene_instances =
             build_instances(&self.scene, &self.camera, elapsed_seconds, &self.atlases);
-        let lighting_instances =
-            build_lighting_instances(&self.lighting, &self.camera, &self.atlases);
+        let light_mask = preview_gpu_light_mask_batch(&self.lighting, &self.camera);
+        let light_mask_instances = build_light_mask_instances(&light_mask);
+        let lighting_instances = self
+            .lighting_debug_overlay
+            .then(|| build_lighting_instances(&self.lighting, &self.camera, &self.atlases));
         let overlay_instances = build_overlay_instances(
             &self.scene,
             &self.camera,
@@ -430,11 +602,20 @@ impl<'window> PreviewRenderer<'window> {
             0,
             bytemuck::cast_slice(&scene_instances.instances),
         );
-        self.queue.write_buffer(
-            &self.lighting_instance_buffer,
-            0,
-            bytemuck::cast_slice(&lighting_instances.instances),
-        );
+        if !light_mask_instances.is_empty() {
+            self.queue.write_buffer(
+                &self.light_mask_instance_buffer,
+                0,
+                bytemuck::cast_slice(&light_mask_instances),
+            );
+        }
+        if let Some(lighting_instances) = &lighting_instances {
+            self.queue.write_buffer(
+                &self.lighting_instance_buffer,
+                0,
+                bytemuck::cast_slice(&lighting_instances.instances),
+            );
+        }
         self.queue.write_buffer(
             &self.overlay_instance_buffer,
             0,
@@ -481,7 +662,29 @@ impl<'window> PreviewRenderer<'window> {
             }
         }
 
-        {
+        if !light_mask_instances.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tiles-preview-light-mask-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.light_mask_pipeline);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(1, self.light_mask_instance_buffer.slice(..));
+            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..self.index_count, 0, 0..light_mask_instances.len() as u32);
+        }
+
+        if let Some(lighting_instances) = &lighting_instances {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tiles-preview-lighting-overlay-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -594,6 +797,14 @@ async fn run(args: PreviewArgs) -> Result<(), PreviewError> {
         lighting.occluders.len(),
         lighting.probes.len()
     );
+    println!(
+        "lighting renderer: GPU light-mask pass{}",
+        if lighting_debug_overlay_enabled() {
+            " with debug overlay"
+        } else {
+            ""
+        }
+    );
     for probe in &lighting.probes {
         println!(
             "lighting probe {} at ({:.2}, {:.2}) total {:.2} direct {:.2}",
@@ -689,6 +900,64 @@ fn build_lighting_instances(
     atlases: &HashMap<String, TextureAtlas>,
 ) -> RenderInstanceGroups {
     build_batch_instances(&preview_lighting_overlay_batch(lighting), camera, atlases)
+}
+
+fn build_light_mask_instances(mask: &PreviewGpuLightMaskBatch) -> Vec<LightMaskRaw> {
+    let mut instances = Vec::with_capacity(mask.lights.len() + 1);
+
+    if mask.ambient_intensity > 0.0 {
+        instances.push(LightMaskRaw {
+            offset: [0.0, 0.0],
+            scale: [2.0, 2.0],
+            color: [
+                mask.ambient_color[0],
+                mask.ambient_color[1],
+                mask.ambient_color[2],
+                1.0,
+            ],
+            params: [mask.ambient_intensity, 2.0, 0.0, -1.0],
+            direction: [1.0, 0.0],
+        });
+    }
+
+    instances.extend(mask.lights.iter().map(light_mask_raw));
+    instances
+}
+
+fn light_mask_raw(light: &PreviewGpuLightMaskInstance) -> LightMaskRaw {
+    LightMaskRaw {
+        offset: light.center_clip,
+        scale: light.quad_scale_clip,
+        color: [light.color[0], light.color[1], light.color[2], 1.0],
+        params: [
+            light.intensity,
+            light_mask_kind_code(light.kind),
+            light_mask_falloff_code(light.falloff),
+            light.cone_half_angle_cos,
+        ],
+        direction: light.direction_unit,
+    }
+}
+
+fn light_mask_kind_code(kind: PreviewGpuLightMaskKind) -> f32 {
+    match kind {
+        PreviewGpuLightMaskKind::Point => 0.0,
+        PreviewGpuLightMaskKind::Cone => 1.0,
+    }
+}
+
+fn light_mask_falloff_code(falloff: PreviewLightFalloff) -> f32 {
+    match falloff {
+        PreviewLightFalloff::Linear => 0.0,
+        PreviewLightFalloff::Smooth => 1.0,
+        PreviewLightFalloff::InverseSquared => 2.0,
+    }
+}
+
+fn lighting_debug_overlay_enabled() -> bool {
+    env::var("TILES_PREVIEW_LIGHTING_DEBUG")
+        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+        .unwrap_or(false)
 }
 
 fn build_overlay_instances(
@@ -1033,6 +1302,31 @@ mod tests {
             .groups
             .iter()
             .all(|group| group.atlas_id == "preview.overlay"));
+    }
+
+    #[test]
+    fn build_light_mask_instances_encodes_ambient_point_and_cone() {
+        let snapshot = preview_snapshot(&default_preview_scene(), 0.0);
+        let mask = preview_gpu_light_mask_batch(&snapshot.lighting, &snapshot.camera);
+        let instances = build_light_mask_instances(&mask);
+
+        assert_eq!(instances.len(), 3);
+        assert_eq!(instances[0].scale, [2.0, 2.0]);
+        assert_eq!(instances[0].params[1], 2.0);
+
+        let point = instances
+            .iter()
+            .find(|instance| instance.params[1] == 0.0)
+            .expect("point light raw instance should exist");
+        assert!(point.scale[0] > 0.0);
+        assert_eq!(point.params[2], 1.0);
+
+        let cone = instances
+            .iter()
+            .find(|instance| instance.params[1] == 1.0)
+            .expect("cone light raw instance should exist");
+        assert_eq!(cone.direction, [1.0, 0.0]);
+        assert!(cone.params[3] > 0.9);
     }
 
     #[test]
