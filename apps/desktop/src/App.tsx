@@ -462,6 +462,12 @@ type AnimationBodyPartPose = {
 
 type AnimationInterpolationCurve = "step" | "linear" | "easeIn" | "easeOut" | "easeInOut";
 
+type AnimationOnionSkinSettings = {
+  previousVisible: boolean;
+  nextVisible: boolean;
+  opacity: number;
+};
+
 type AnimationLayerPose = {
   layerId: string;
   translation: Point2;
@@ -782,6 +788,12 @@ const animationInterpolationCurveOptions: AnimationInterpolationCurve[] = [
   "easeOut",
   "easeInOut",
 ];
+
+const fallbackAnimationOnionSkinSettings: AnimationOnionSkinSettings = {
+  previousVisible: true,
+  nextVisible: true,
+  opacity: 0.36,
+};
 
 const emptyRuntimeSafetyBudgetUsage: RuntimeSafetyBudgetUsage = {
   textureDimensionPx: 0,
@@ -1422,6 +1434,8 @@ export function App() {
   const [selectedAnimationFrameIndex, setSelectedAnimationFrameIndex] = useState(0);
   const [selectedAnimationCanvasHandleId, setSelectedAnimationCanvasHandleId] =
     useState("bodyPart:0");
+  const [animationOnionSkinSettings, setAnimationOnionSkinSettings] =
+    useState<AnimationOnionSkinSettings>(fallbackAnimationOnionSkinSettings);
   const [spriteImportRequest, setSpriteImportRequest] = useState<SpriteAssetImportRequest>(
     fallbackSpriteImportRequest,
   );
@@ -2587,6 +2601,7 @@ export function App() {
                 selectedFrame={selectedAnimationFrame}
                 selectedFrameIndex={selectedAnimationFrameIndex}
                 selectedHandleId={selectedAnimationCanvasHandleId}
+                onionSkinSettings={animationOnionSkinSettings}
                 track={selectedAnimationTrack}
                 onSelectFrame={setSelectedAnimationFrameIndex}
                 onSelectHandle={setSelectedAnimationCanvasHandleId}
@@ -2696,6 +2711,7 @@ export function App() {
                 clips={animationClips}
                 frame={selectedAnimationFrame}
                 frameIndex={selectedAnimationFrameIndex}
+                onionSkinSettings={animationOnionSkinSettings}
                 selectedCanvasHandleId={selectedAnimationCanvasHandleId}
                 track={selectedAnimationTrack}
                 onNudgeCanvasHandle={nudgeSelectedAnimationCanvasHandle}
@@ -2703,6 +2719,7 @@ export function App() {
                 onSelectCanvasHandle={setSelectedAnimationCanvasHandleId}
                 onSelectFrame={setSelectedAnimationFrameIndex}
                 onSelectView={selectAnimationView}
+                onUpdateOnionSkinSettings={setAnimationOnionSkinSettings}
                 onCreateEditableCopy={createEditableAnimationCopy}
                 onUpdateBodyPartPose={updateSelectedBodyPartPose}
                 onUpdateClip={updateSelectedAnimationClip}
@@ -3463,6 +3480,7 @@ type AnimationTimelineViewportProps = {
   selectedFrame?: AnimationFrame;
   selectedFrameIndex: number;
   selectedHandleId: string;
+  onionSkinSettings: AnimationOnionSkinSettings;
   onSelectFrame: (frameIndex: number) => void;
   onSelectHandle: (handleId: string) => void;
   onUpdateBodyPartPose: (
@@ -3479,6 +3497,7 @@ function AnimationTimelineViewport({
   selectedFrame,
   selectedFrameIndex,
   selectedHandleId,
+  onionSkinSettings,
   onSelectFrame,
   onSelectHandle,
   onUpdateBodyPartPose,
@@ -3487,6 +3506,11 @@ function AnimationTimelineViewport({
   const [dragState, setDragState] = useState<AnimationCanvasDragState | null>(null);
   const totalTicks = track.frames.reduce((sum, frame) => sum + frame.durationTicks, 0);
   const readOnlyClass = readOnly ? " animation-handle-readonly" : "";
+  const previousFrame = selectedFrameIndex > 0 ? track.frames[selectedFrameIndex - 1] : undefined;
+  const nextFrame =
+    selectedFrameIndex < track.frames.length - 1
+      ? track.frames[selectedFrameIndex + 1]
+      : undefined;
 
   const beginBodyPartDrag = (
     index: number,
@@ -3594,6 +3618,22 @@ function AnimationTimelineViewport({
           <div className="sprite-head" />
           <div className="sprite-body" />
           <div className="sprite-shadow" />
+          {onionSkinSettings.previousVisible && previousFrame ? (
+            <AnimationOnionSkinOverlay
+              frame={previousFrame}
+              label="Previous frame"
+              opacity={onionSkinSettings.opacity}
+              side="previous"
+            />
+          ) : null}
+          {onionSkinSettings.nextVisible && nextFrame ? (
+            <AnimationOnionSkinOverlay
+              frame={nextFrame}
+              label="Next frame"
+              opacity={onionSkinSettings.opacity}
+              side="next"
+            />
+          ) : null}
           {selectedFrame?.bodyPartPoses.map((pose, index) => {
             const position = animationBodyPartHandlePosition(pose, index);
             const handleId = animationBodyPartHandleId(index);
@@ -3728,18 +3768,73 @@ function AnimationTimelineViewport({
   );
 }
 
+type AnimationOnionSkinOverlayProps = {
+  frame: AnimationFrame;
+  label: string;
+  opacity: number;
+  side: "previous" | "next";
+};
+
+function AnimationOnionSkinOverlay({
+  frame,
+  label,
+  opacity,
+  side,
+}: AnimationOnionSkinOverlayProps) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`animation-onion-skin animation-onion-skin-${side}`}
+      style={{ opacity }}
+    >
+      {frame.bodyPartPoses.map((pose, index) => {
+        const position = animationBodyPartHandlePosition(pose, index);
+
+        return (
+          <span
+            className="animation-onion-pose-marker"
+            key={`${side}-pose-${pose.partId}-${index}`}
+            style={{
+              left: `${position.x}px`,
+              top: `${position.y}px`,
+            }}
+            title={`${label} ${pose.partId}`}
+          >
+            {animationPartInitials(pose.partId)}
+          </span>
+        );
+      })}
+      {frame.namedBoxes.map((namedBox) => (
+        <span
+          className={`animation-onion-box animation-onion-box-${namedBox.boxType}`}
+          key={`${side}-box-${namedBox.id}`}
+          style={{
+            left: `${namedBox.rect.x * ANIMATION_BOX_PIXELS_PER_UNIT}px`,
+            top: `${namedBox.rect.y * ANIMATION_BOX_PIXELS_PER_UNIT}px`,
+            width: `${namedBox.rect.width * ANIMATION_BOX_PIXELS_PER_UNIT}px`,
+            height: `${namedBox.rect.height * ANIMATION_BOX_PIXELS_PER_UNIT}px`,
+          }}
+          title={`${label} ${namedBox.boxType}`}
+        />
+      ))}
+    </div>
+  );
+}
+
 type AnimationTimelineInspectorProps = {
   clips: AnimationClip[];
   clip: AnimationClip;
   track: AnimationViewTrack;
   frame?: AnimationFrame;
   frameIndex: number;
+  onionSkinSettings: AnimationOnionSkinSettings;
   selectedCanvasHandleId: string;
   onNudgeCanvasHandle: (deltaX: number, deltaY: number) => void;
   onSelectClip: (clipId: string) => void;
   onSelectCanvasHandle: (handleId: string) => void;
   onSelectView: (view: AnimationViewId) => void;
   onSelectFrame: (frameIndex: number) => void;
+  onUpdateOnionSkinSettings: (settings: AnimationOnionSkinSettings) => void;
   onCreateEditableCopy: () => void;
   onUpdateClip: (updater: (clip: AnimationClip) => AnimationClip) => void;
   onUpdateFrame: (updater: (frame: AnimationFrame) => AnimationFrame) => void;
@@ -3757,12 +3852,14 @@ function AnimationTimelineInspector({
   track,
   frame,
   frameIndex,
+  onionSkinSettings,
   selectedCanvasHandleId,
   onNudgeCanvasHandle,
   onSelectClip,
   onSelectCanvasHandle,
   onSelectView,
   onSelectFrame,
+  onUpdateOnionSkinSettings,
   onCreateEditableCopy,
   onUpdateClip,
   onUpdateFrame,
@@ -3933,6 +4030,62 @@ function AnimationTimelineInspector({
             ) : (
               <span className="muted-line">Drag handles in the preview or nudge the selected handle here.</span>
             )}
+          </section>
+
+          <section className="animation-section">
+            <h3>Onion Skin</h3>
+            <div className="animation-onion-controls">
+              <label className="checkbox-field">
+                <input
+                  checked={onionSkinSettings.previousVisible}
+                  type="checkbox"
+                  onChange={(event) =>
+                    onUpdateOnionSkinSettings({
+                      ...onionSkinSettings,
+                      previousVisible: event.target.checked,
+                    })
+                  }
+                />
+                Previous frame
+              </label>
+              <label className="checkbox-field">
+                <input
+                  checked={onionSkinSettings.nextVisible}
+                  type="checkbox"
+                  onChange={(event) =>
+                    onUpdateOnionSkinSettings({
+                      ...onionSkinSettings,
+                      nextVisible: event.target.checked,
+                    })
+                  }
+                />
+                Next frame
+              </label>
+              <label className="field">
+                <span>Opacity</span>
+                <input
+                  max="0.8"
+                  min="0.12"
+                  step="0.04"
+                  type="range"
+                  value={onionSkinSettings.opacity}
+                  onChange={(event) =>
+                    updateFromNumber(event.target.value, (value) =>
+                      onUpdateOnionSkinSettings({
+                        ...onionSkinSettings,
+                        opacity: clamp(value, 0.12, 0.8),
+                      }),
+                    )
+                  }
+                />
+              </label>
+              <span className="muted-line">
+                {Math.round(onionSkinSettings.opacity * 100)}% preview opacity
+              </span>
+            </div>
+            <span className="muted-line">
+              Onion skins are editor preview state only and never write to animation clips.
+            </span>
           </section>
 
           <section className="animation-section">
@@ -6000,6 +6153,10 @@ function animationPartInitials(partId: string) {
 
 function roundToQuarter(value: number) {
   return Math.round(value * 4) / 4;
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
 }
 
 function batchSpriteImportRowsFromText(

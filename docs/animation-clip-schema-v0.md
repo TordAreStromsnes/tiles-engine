@@ -155,9 +155,15 @@ body-part pose translation in the Body Parts inspector. This is editor-visible
 metadata first; runtime playback can continue to treat missing values as
 `step` until a later interpolation evaluator consumes the curve metadata.
 
+Issue [#210](https://github.com/TordAreStromsnes/tiles-engine/issues/210) adds
+editor-only onion-skin preview controls for previous and next frames. The
+visibility toggles and opacity slider are React view state only and are not
+serialized into animation clip JSON.
+
 ## Known Limits
 
-- V0 does not define interpolation curves.
+- V0 defines preset body-part translation curve metadata but does not define
+  custom curve graphs or runtime interpolation playback yet.
 - V0 does not define inverse kinematics.
 - V0 does not define animation blending.
 - V0 does not define state machines.
