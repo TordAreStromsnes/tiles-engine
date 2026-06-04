@@ -4512,6 +4512,77 @@ mod tests {
     }
 
     #[test]
+    fn batch_sprite_import_coalesces_successes_into_one_history_entry() {
+        let project_root = temp_workspace_root("sprite-import-batch-coalesced-project");
+        let source_root = temp_workspace_root("sprite-import-batch-coalesced-source");
+        let hero_source_path = source_root.join("hero.png");
+        let villain_source_path = source_root.join("villain.png");
+        let project = tiles_core::TilesProject::starter("test-project", "Test Project");
+        save_project(&project, &project_root).expect("project should save");
+        write_fixture(&hero_source_path, PNG_2X3_HEADER);
+        write_fixture(&villain_source_path, PNG_2X3_HEADER);
+
+        let result = persist_batch_sprite_asset_import(BatchSpriteAssetImportRequest {
+            project_root: project_root.display().to_string(),
+            imports: vec![
+                BatchSpriteAssetImportItem {
+                    asset_id: Some("sprite.hero".to_string()),
+                    name: Some("Hero".to_string()),
+                    source_path: hero_source_path.display().to_string(),
+                    target_path: Some("assets/sprites/hero.png".to_string()),
+                },
+                BatchSpriteAssetImportItem {
+                    asset_id: Some("sprite.villain".to_string()),
+                    name: Some("Villain".to_string()),
+                    source_path: villain_source_path.display().to_string(),
+                    target_path: Some("assets/sprites/villain.png".to_string()),
+                },
+            ],
+            defaults: None,
+        });
+        let (history_path, history) = read_history_document(&result.history_path);
+        let entry = history
+            .entries
+            .first()
+            .expect("batch import should create one history entry");
+        let history_json = fs::read_to_string(&history_path).expect("history should be readable");
+
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(result.imported_count, 2);
+        assert_eq!(result.failed_count, 0);
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(entry.action_kind, ProjectHistoryActionKind::Import);
+        assert_eq!(entry.storage.kind, ProjectHistoryEntryStorageKind::Delta);
+        assert!(entry.tags.iter().any(|tag| tag == "batch"));
+        assert!(entry.summary.contains("Imported 2 sprite assets"));
+        assert!(entry
+            .changed_files
+            .iter()
+            .any(|file| file.path == ASSET_REGISTRY_FILE
+                && file.storage_strategy == ProjectHistoryFileStorageStrategy::StructuredDelta));
+        assert!(entry
+            .changed_files
+            .iter()
+            .any(|file| file.path == "assets/sprites/hero.png"
+                && file.content_kind == ProjectHistoryFileContentKind::Png
+                && file.storage_strategy == ProjectHistoryFileStorageStrategy::SnapshotCopy));
+        assert!(entry
+            .changed_files
+            .iter()
+            .any(|file| file.path == "assets/sprites/villain.png"
+                && file.content_kind == ProjectHistoryFileContentKind::Png
+                && file.storage_strategy == ProjectHistoryFileStorageStrategy::SnapshotCopy));
+        assert!(!project_root
+            .join(tiles_core::PROJECT_HISTORY_DOCUMENT_FILE_NAME)
+            .exists());
+        assert!(!history_json.contains(&source_root.display().to_string()));
+
+        let _ = fs::remove_dir_all(&project_root);
+        let _ = fs::remove_dir_all(&source_root);
+        cleanup_history_document(&history_path);
+    }
+
+    #[test]
     fn batch_sprite_import_applies_shared_metadata_defaults() {
         let project_root = temp_workspace_root("sprite-import-batch-defaults-project");
         let source_root = temp_workspace_root("sprite-import-batch-defaults-source");
