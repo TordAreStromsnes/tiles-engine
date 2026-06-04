@@ -4690,6 +4690,10 @@ function AssetImportInspector({
                 <dd>{selectedBatchResult?.message ?? "Awaiting import."}</dd>
               </div>
               <div>
+                <dt>Metadata</dt>
+                <dd>{batchSpriteImportMetadataReviewLabel(selectedBatchResult)}</dd>
+              </div>
+              <div>
                 <dt>Copied path</dt>
                 <dd>{selectedBatchResult?.copiedPath ?? "-"}</dd>
               </div>
@@ -5837,6 +5841,18 @@ function batchSpriteImportStatusLabel(state: BatchSpriteImportWorkflowState) {
     case "idle":
       return "Batch import";
   }
+}
+
+function batchSpriteImportMetadataReviewLabel(result?: BatchSpriteAssetImportItemResult) {
+  if (!result) {
+    return "Pending license/provenance";
+  }
+
+  if (!result.ok) {
+    return "Not imported";
+  }
+
+  return result.warnings.length > 0 ? "Needs metadata review" : "Complete";
 }
 
 const ANIMATION_BOX_PIXELS_PER_UNIT = 3;
