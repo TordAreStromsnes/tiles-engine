@@ -793,6 +793,8 @@ pub struct PreviewGpuLightMaskBatch {
     pub ambient_color: [f32; 3],
     pub ambient_intensity: f32,
     pub lights: Vec<PreviewGpuLightMaskInstance>,
+    pub occluders: Vec<PreviewGpuLightOccluderInstance>,
+    pub probe_diagnostics: Vec<PreviewLightProbeDiagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -806,12 +808,59 @@ pub struct PreviewGpuLightMaskInstance {
     pub falloff: PreviewLightFalloff,
     pub direction_unit: [f32; 2],
     pub cone_half_angle_cos: f32,
+    pub center_world: [f32; 2],
+    pub radius_world: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewGpuLightMaskKind {
     Point,
     Cone,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewGpuLightOccluderInstance {
+    pub id: String,
+    pub kind: PreviewGpuLightOccluderKind,
+    pub center_world: [f32; 2],
+    pub half_extent_or_radius: [f32; 2],
+    pub opacity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewGpuLightOccluderKind {
+    Rect,
+    Circle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewLightProbeDiagnostic {
+    pub id: String,
+    pub position: [f32; 3],
+    pub expected_direct_level: f32,
+    pub renderer_direct_level: f32,
+    pub direct_delta: f32,
+    pub expected_total_level: f32,
+    pub renderer_total_level: f32,
+    pub total_delta: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewLightLevelSample {
+    pub ambient_level: f32,
+    pub direct_level: f32,
+    pub total_level: f32,
+    pub contributions: Vec<PreviewLightContributionSample>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewLightContributionSample {
+    pub light_id: String,
+    pub distance: f32,
+    pub unoccluded_level: f32,
+    pub level: f32,
+    pub occlusion_multiplier: f32,
+    pub occluded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -970,6 +1019,16 @@ impl PreviewGpuLightMaskBatch {
                 .filter(|light| light.enabled)
                 .map(|light| PreviewGpuLightMaskInstance::from_light(light, camera))
                 .collect(),
+            occluders: lighting
+                .occluders
+                .iter()
+                .filter_map(PreviewGpuLightOccluderInstance::from_occluder)
+                .collect(),
+            probe_diagnostics: lighting
+                .probes
+                .iter()
+                .map(|probe| PreviewLightProbeDiagnostic::from_probe(probe, lighting))
+                .collect(),
         }
     }
 }
@@ -995,6 +1054,55 @@ impl PreviewGpuLightMaskInstance {
             falloff: light.falloff,
             direction_unit,
             cone_half_angle_cos,
+            center_world: [light.position[0], light.position[1]],
+            radius_world: radius,
+        }
+    }
+}
+
+impl PreviewGpuLightOccluderInstance {
+    pub fn from_occluder(occluder: &PreviewLightOccluder) -> Option<Self> {
+        if occluder.opacity <= 0.0 {
+            return None;
+        }
+
+        match occluder.shape {
+            PreviewLightOccluderShape::None => None,
+            PreviewLightOccluderShape::Rect {
+                center,
+                width,
+                height,
+            } => Some(Self {
+                id: occluder.id.clone(),
+                kind: PreviewGpuLightOccluderKind::Rect,
+                center_world: [center[0], center[1]],
+                half_extent_or_radius: [width.max(0.0) * 0.5, height.max(0.0) * 0.5],
+                opacity: clamp_unit(occluder.opacity),
+            }),
+            PreviewLightOccluderShape::Circle { center, radius } => Some(Self {
+                id: occluder.id.clone(),
+                kind: PreviewGpuLightOccluderKind::Circle,
+                center_world: [center[0], center[1]],
+                half_extent_or_radius: [radius.max(0.0), radius.max(0.0)],
+                opacity: clamp_unit(occluder.opacity),
+            }),
+        }
+    }
+}
+
+impl PreviewLightProbeDiagnostic {
+    pub fn from_probe(probe: &PreviewLightProbe, lighting: &PreviewLighting) -> Self {
+        let renderer_sample = preview_light_level_at(lighting, probe.position);
+
+        Self {
+            id: probe.id.clone(),
+            position: probe.position,
+            expected_direct_level: probe.direct_level,
+            renderer_direct_level: renderer_sample.direct_level,
+            direct_delta: (probe.direct_level - renderer_sample.direct_level).abs(),
+            expected_total_level: probe.total_level,
+            renderer_total_level: renderer_sample.total_level,
+            total_delta: (probe.total_level - renderer_sample.total_level).abs(),
         }
     }
 }
@@ -1004,6 +1112,216 @@ pub fn preview_gpu_light_mask_batch(
     camera: &Camera2d,
 ) -> PreviewGpuLightMaskBatch {
     PreviewGpuLightMaskBatch::from_lighting(lighting, camera)
+}
+
+pub fn preview_light_level_at(
+    lighting: &PreviewLighting,
+    position: [f32; 3],
+) -> PreviewLightLevelSample {
+    let ambient_level = clamp_unit(lighting.ambient_intensity);
+    let contributions = lighting
+        .lights
+        .iter()
+        .filter_map(|light| preview_light_contribution(light, position, &lighting.occluders))
+        .collect::<Vec<_>>();
+    let direct_level = clamp_unit(
+        contributions
+            .iter()
+            .map(|contribution| contribution.level)
+            .sum::<f32>(),
+    );
+
+    PreviewLightLevelSample {
+        ambient_level,
+        direct_level,
+        total_level: clamp_unit(ambient_level + direct_level),
+        contributions,
+    }
+}
+
+fn preview_light_contribution(
+    light: &PreviewLight,
+    target: [f32; 3],
+    occluders: &[PreviewLightOccluder],
+) -> Option<PreviewLightContributionSample> {
+    if !light.enabled || !light.radius.is_finite() || light.radius <= 0.0 {
+        return None;
+    }
+
+    let distance = distance_2d(light.position, target);
+    if distance > light.radius || !target_is_inside_light_cone(light, target) {
+        return None;
+    }
+
+    let unoccluded_level = light.intensity.max(0.0)
+        * preview_query_falloff_strength(light.falloff, distance, light.radius);
+    let occlusion_multiplier = preview_occlusion_multiplier_between(
+        [light.position[0], light.position[1]],
+        [target[0], target[1]],
+        occluders,
+    );
+    let level = clamp_unit(unoccluded_level * occlusion_multiplier);
+
+    Some(PreviewLightContributionSample {
+        light_id: light.id.clone(),
+        distance,
+        unoccluded_level: clamp_unit(unoccluded_level),
+        level,
+        occlusion_multiplier,
+        occluded: occlusion_multiplier < 1.0,
+    })
+}
+
+fn target_is_inside_light_cone(light: &PreviewLight, target: [f32; 3]) -> bool {
+    let Some(direction_degrees) = light.direction_degrees else {
+        return true;
+    };
+    let Some(cone_angle_degrees) = light.cone_angle_degrees else {
+        return true;
+    };
+
+    let target_angle = angle_degrees(
+        [light.position[0], light.position[1]],
+        [target[0], target[1]],
+    );
+    angle_delta_degrees(direction_degrees, target_angle) <= cone_angle_degrees * 0.5
+}
+
+fn preview_query_falloff_strength(falloff: PreviewLightFalloff, distance: f32, radius: f32) -> f32 {
+    let normalized = (distance / radius).clamp(0.0, 1.0);
+    let remaining = 1.0 - normalized;
+
+    match falloff {
+        PreviewLightFalloff::Linear => remaining,
+        PreviewLightFalloff::Smooth => remaining * remaining * (3.0 - 2.0 * remaining),
+        PreviewLightFalloff::InverseSquared => remaining / (1.0 + normalized * normalized * 8.0),
+    }
+}
+
+fn preview_occlusion_multiplier_between(
+    from: [f32; 2],
+    to: [f32; 2],
+    occluders: &[PreviewLightOccluder],
+) -> f32 {
+    occluders
+        .iter()
+        .filter(|occluder| preview_occluder_intersects_segment(occluder, from, to))
+        .fold(1.0, |multiplier, occluder| {
+            multiplier * (1.0 - clamp_unit(occluder.opacity))
+        })
+}
+
+fn preview_occluder_intersects_segment(
+    occluder: &PreviewLightOccluder,
+    from: [f32; 2],
+    to: [f32; 2],
+) -> bool {
+    match occluder.shape {
+        PreviewLightOccluderShape::None => false,
+        PreviewLightOccluderShape::Rect {
+            center,
+            width,
+            height,
+        } => segment_intersects_rect(from, to, [center[0], center[1]], width, height),
+        PreviewLightOccluderShape::Circle { center, radius } => {
+            segment_intersects_circle(from, to, [center[0], center[1]], radius)
+        }
+    }
+}
+
+fn segment_intersects_rect(
+    from: [f32; 2],
+    to: [f32; 2],
+    center: [f32; 2],
+    width: f32,
+    height: f32,
+) -> bool {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return false;
+    }
+
+    let half_width = width * 0.5;
+    let half_height = height * 0.5;
+    let min = [center[0] - half_width, center[1] - half_height];
+    let max = [center[0] + half_width, center[1] + half_height];
+
+    if point_in_rect_2d(from, min, max) || point_in_rect_2d(to, min, max) {
+        return true;
+    }
+
+    let top_left = [min[0], min[1]];
+    let top_right = [max[0], min[1]];
+    let bottom_left = [min[0], max[1]];
+    let bottom_right = [max[0], max[1]];
+
+    segments_intersect(from, to, top_left, top_right)
+        || segments_intersect(from, to, top_right, bottom_right)
+        || segments_intersect(from, to, bottom_right, bottom_left)
+        || segments_intersect(from, to, bottom_left, top_left)
+}
+
+fn segment_intersects_circle(from: [f32; 2], to: [f32; 2], center: [f32; 2], radius: f32) -> bool {
+    radius.is_finite() && radius > 0.0 && distance_to_segment(center, from, to) <= radius
+}
+
+fn point_in_rect_2d(point: [f32; 2], min: [f32; 2], max: [f32; 2]) -> bool {
+    point[0] >= min[0] && point[0] <= max[0] && point[1] >= min[1] && point[1] <= max[1]
+}
+
+fn segments_intersect(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let ab_c = orientation(a, b, c);
+    let ab_d = orientation(a, b, d);
+    let cd_a = orientation(c, d, a);
+    let cd_b = orientation(c, d, b);
+
+    if ab_c.abs() <= f32::EPSILON && point_on_segment(c, a, b) {
+        return true;
+    }
+    if ab_d.abs() <= f32::EPSILON && point_on_segment(d, a, b) {
+        return true;
+    }
+    if cd_a.abs() <= f32::EPSILON && point_on_segment(a, c, d) {
+        return true;
+    }
+    if cd_b.abs() <= f32::EPSILON && point_on_segment(b, c, d) {
+        return true;
+    }
+
+    (ab_c > 0.0) != (ab_d > 0.0) && (cd_a > 0.0) != (cd_b > 0.0)
+}
+
+fn orientation(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn point_on_segment(point: [f32; 2], start: [f32; 2], end: [f32; 2]) -> bool {
+    point[0] >= start[0].min(end[0])
+        && point[0] <= start[0].max(end[0])
+        && point[1] >= start[1].min(end[1])
+        && point[1] <= start[1].max(end[1])
+}
+
+fn angle_degrees(from: [f32; 2], to: [f32; 2]) -> f32 {
+    (to[1] - from[1]).atan2(to[0] - from[0]).to_degrees()
+}
+
+fn angle_delta_degrees(left: f32, right: f32) -> f32 {
+    ((left - right + 180.0).rem_euclid(360.0) - 180.0).abs()
+}
+
+fn distance_2d(left: [f32; 3], right: [f32; 3]) -> f32 {
+    let dx = left[0] - right[0];
+    let dy = left[1] - right[1];
+
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn clamp_unit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 impl PreviewLight {
@@ -3762,6 +4080,8 @@ mod tests {
         assert_eq!(batch.ambient_color, lighting.ambient_color);
         assert_eq!(batch.ambient_intensity, lighting.ambient_intensity);
         assert_eq!(batch.lights.len(), 2);
+        assert_eq!(batch.occluders.len(), 2);
+        assert_eq!(batch.probe_diagnostics.len(), 2);
 
         let point = batch
             .lights
@@ -3774,6 +4094,8 @@ mod tests {
         assert!(point.quad_scale_clip[0] > 0.0);
         assert!(point.quad_scale_clip[1] > 0.0);
         assert_near(point.cone_half_angle_cos, -1.0);
+        assert_eq!(point.center_world, [0.34, 0.24]);
+        assert_near(point.radius_world, 0.54);
 
         let cone = batch
             .lights
@@ -3784,6 +4106,14 @@ mod tests {
         assert_eq!(cone.direction_unit, [1.0, 0.0]);
         assert!(cone.cone_half_angle_cos > 0.9);
         assert!(cone.intensity > point.intensity);
+
+        let rect = batch
+            .occluders
+            .iter()
+            .find(|occluder| occluder.id == "occluder.stone-wall")
+            .expect("rect occluder should pack");
+        assert_eq!(rect.kind, PreviewGpuLightOccluderKind::Rect);
+        assert_near(rect.opacity, 0.8);
     }
 
     #[test]
@@ -3795,6 +4125,111 @@ mod tests {
 
         assert_eq!(batch.lights.len(), 1);
         assert_eq!(batch.lights[0].id, "light.player-flashlight");
+    }
+
+    #[test]
+    fn preview_light_level_at_applies_rect_occluder_multiplier() {
+        let mut lighting = PreviewLighting {
+            ambient_color: [1.0, 1.0, 1.0],
+            ambient_intensity: 0.0,
+            lights: vec![PreviewLight::point(
+                "light.test",
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0, 1.0],
+                1.0,
+                2.0,
+                PreviewLightFalloff::Linear,
+            )],
+            occluders: vec![PreviewLightOccluder {
+                id: "occluder.wall".to_string(),
+                shape: PreviewLightOccluderShape::Rect {
+                    center: [0.5, 0.0, 0.0],
+                    width: 0.1,
+                    height: 1.0,
+                },
+                opacity: 0.8,
+            }],
+            probes: Vec::new(),
+        };
+
+        let blocked = preview_light_level_at(&lighting, [1.0, 0.0, 0.0]);
+        lighting.occluders.clear();
+        let unblocked = preview_light_level_at(&lighting, [1.0, 0.0, 0.0]);
+
+        assert!(blocked.direct_level < unblocked.direct_level);
+        assert!(blocked.contributions[0].occluded);
+        assert_near(blocked.contributions[0].occlusion_multiplier, 0.2);
+    }
+
+    #[test]
+    fn preview_light_level_at_applies_circle_occluder_multiplier() {
+        let lighting = PreviewLighting {
+            ambient_color: [1.0, 1.0, 1.0],
+            ambient_intensity: 0.0,
+            lights: vec![PreviewLight::point(
+                "light.test",
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0, 1.0],
+                1.0,
+                2.0,
+                PreviewLightFalloff::Linear,
+            )],
+            occluders: vec![PreviewLightOccluder {
+                id: "occluder.column".to_string(),
+                shape: PreviewLightOccluderShape::Circle {
+                    center: [0.5, 0.0, 0.0],
+                    radius: 0.1,
+                },
+                opacity: 0.5,
+            }],
+            probes: Vec::new(),
+        };
+
+        let sample = preview_light_level_at(&lighting, [1.0, 0.0, 0.0]);
+
+        assert!(sample.contributions[0].occluded);
+        assert_near(sample.contributions[0].occlusion_multiplier, 0.5);
+        assert_near(sample.direct_level, 0.25);
+    }
+
+    #[test]
+    fn preview_gpu_light_mask_batch_reports_probe_mismatch_diagnostics() {
+        let mut lighting = sample_preview_lighting();
+        lighting.probes = vec![PreviewLightProbe {
+            id: "probe.unblocked-expectation".to_string(),
+            position: [0.9, 0.0, 0.0],
+            ambient_level: 0.0,
+            direct_level: 0.55,
+            total_level: 0.55,
+        }];
+        lighting.ambient_intensity = 0.0;
+        lighting.lights = vec![PreviewLight::point(
+            "light.test",
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+            1.0,
+            2.0,
+            PreviewLightFalloff::Linear,
+        )];
+        lighting.occluders = vec![PreviewLightOccluder {
+            id: "occluder.wall".to_string(),
+            shape: PreviewLightOccluderShape::Rect {
+                center: [0.5, 0.0, 0.0],
+                width: 0.1,
+                height: 1.0,
+            },
+            opacity: 0.8,
+        }];
+        let camera = preview_camera(&default_preview_scene());
+
+        let batch = preview_gpu_light_mask_batch(&lighting, &camera);
+        let diagnostic = batch
+            .probe_diagnostics
+            .first()
+            .expect("probe diagnostic should be reported");
+
+        assert!(diagnostic.direct_delta > 0.4);
+        assert!(diagnostic.renderer_direct_level < diagnostic.expected_direct_level);
     }
 
     #[test]
