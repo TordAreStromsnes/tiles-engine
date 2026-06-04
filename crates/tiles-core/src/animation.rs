@@ -122,6 +122,26 @@ pub enum AnimationInterpolationCurve {
     EaseInOut,
 }
 
+impl AnimationInterpolationCurve {
+    pub fn sample_progress(self, progress: f32) -> f32 {
+        let progress = clamp_unit(progress);
+
+        match self {
+            Self::Step => 0.0,
+            Self::Linear => progress,
+            Self::EaseIn => progress * progress,
+            Self::EaseOut => 1.0 - (1.0 - progress) * (1.0 - progress),
+            Self::EaseInOut => {
+                if progress < 0.5 {
+                    2.0 * progress * progress
+                } else {
+                    1.0 - ((-2.0 * progress + 2.0).powi(2) / 2.0)
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerPose {
@@ -207,6 +227,177 @@ impl AnimationRect {
             && self.width > 0.0
             && self.height > 0.0
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationBodyPartPlaybackSample {
+    pub view: AnimationView,
+    pub frame_index: usize,
+    pub next_frame_index: usize,
+    pub frame_progress: f32,
+    pub body_part_poses: Vec<BodyPartPose>,
+}
+
+pub fn sample_animation_body_part_poses(
+    clip: &AnimationClip,
+    view: AnimationView,
+    elapsed_ticks: u64,
+) -> Option<AnimationBodyPartPlaybackSample> {
+    let track = clip.view_tracks.iter().find(|track| track.view == view)?;
+    let total_ticks = animation_track_total_ticks(track);
+
+    if total_ticks == 0 {
+        return None;
+    }
+
+    let resolved_tick = resolve_animation_tick(&clip.loop_mode, elapsed_ticks, total_ticks);
+    let (frame_index, frame_progress) = locate_animation_frame(track, resolved_tick)?;
+    let current_frame = track.frames.get(frame_index)?;
+    let next_frame_index = next_animation_frame_index(&clip.loop_mode, track, frame_index);
+    let next_frame = track.frames.get(next_frame_index);
+
+    Some(AnimationBodyPartPlaybackSample {
+        view,
+        frame_index,
+        next_frame_index,
+        frame_progress,
+        body_part_poses: sample_body_part_poses_between_frames(
+            current_frame,
+            next_frame,
+            frame_progress,
+        ),
+    })
+}
+
+pub fn sample_body_part_poses_between_frames(
+    current_frame: &AnimationFrame,
+    next_frame: Option<&AnimationFrame>,
+    progress: f32,
+) -> Vec<BodyPartPose> {
+    current_frame
+        .body_part_poses
+        .iter()
+        .map(|pose| {
+            let mut sampled_pose = pose.clone();
+
+            if let Some(next_pose) = next_frame.and_then(|frame| {
+                frame
+                    .body_part_poses
+                    .iter()
+                    .find(|next_pose| next_pose.part_id == pose.part_id)
+            }) {
+                sampled_pose.translation = interpolate_body_part_translation(
+                    pose.translation,
+                    next_pose.translation,
+                    pose.translation_curve
+                        .unwrap_or(AnimationInterpolationCurve::Step),
+                    progress,
+                );
+            }
+
+            sampled_pose
+        })
+        .collect()
+}
+
+pub fn interpolate_body_part_translation(
+    start: Point2,
+    end: Point2,
+    curve: AnimationInterpolationCurve,
+    progress: f32,
+) -> Point2 {
+    let progress = curve.sample_progress(progress);
+
+    Point2 {
+        x: lerp(start.x, end.x, progress),
+        y: lerp(start.y, end.y, progress),
+    }
+}
+
+fn animation_track_total_ticks(track: &ViewAnimationTrack) -> u64 {
+    track
+        .frames
+        .iter()
+        .map(|frame| u64::from(frame.duration_ticks))
+        .sum()
+}
+
+fn resolve_animation_tick(loop_mode: &LoopMode, elapsed_ticks: u64, total_ticks: u64) -> u64 {
+    if total_ticks == 0 {
+        return 0;
+    }
+
+    match loop_mode {
+        LoopMode::Once => elapsed_ticks.min(total_ticks.saturating_sub(1)),
+        LoopMode::Loop => elapsed_ticks % total_ticks,
+        LoopMode::PingPong => {
+            let period = total_ticks.saturating_mul(2);
+            let cycle_tick = elapsed_ticks % period;
+
+            if cycle_tick < total_ticks {
+                cycle_tick
+            } else {
+                period.saturating_sub(1).saturating_sub(cycle_tick)
+            }
+        }
+    }
+}
+
+fn locate_animation_frame(track: &ViewAnimationTrack, tick: u64) -> Option<(usize, f32)> {
+    let mut frame_start = 0_u64;
+
+    for (index, frame) in track.frames.iter().enumerate() {
+        let frame_duration = u64::from(frame.duration_ticks);
+        let frame_end = frame_start.saturating_add(frame_duration);
+
+        if tick < frame_end {
+            let local_tick = tick.saturating_sub(frame_start);
+            let progress = if frame_duration == 0 {
+                0.0
+            } else {
+                local_tick as f32 / frame_duration as f32
+            };
+
+            return Some((index, progress));
+        }
+
+        frame_start = frame_end;
+    }
+
+    track
+        .frames
+        .len()
+        .checked_sub(1)
+        .map(|last_index| (last_index, 0.0))
+}
+
+fn next_animation_frame_index(
+    loop_mode: &LoopMode,
+    track: &ViewAnimationTrack,
+    frame_index: usize,
+) -> usize {
+    let next_index = frame_index.saturating_add(1);
+
+    if next_index < track.frames.len() {
+        return next_index;
+    }
+
+    match loop_mode {
+        LoopMode::Loop if !track.frames.is_empty() => 0,
+        LoopMode::Once | LoopMode::Loop | LoopMode::PingPong => frame_index,
+    }
+}
+
+fn lerp(start: f32, end: f32, progress: f32) -> f32 {
+    start + (end - start) * progress
+}
+
+fn clamp_unit(value: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+
+    value.clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1302,6 +1493,161 @@ mod tests {
     }
 
     #[test]
+    fn interpolation_curve_presets_return_deterministic_progress() {
+        assert_approx(AnimationInterpolationCurve::Step.sample_progress(0.75), 0.0);
+        assert_approx(
+            AnimationInterpolationCurve::Linear.sample_progress(0.5),
+            0.5,
+        );
+        assert_approx(
+            AnimationInterpolationCurve::EaseIn.sample_progress(0.5),
+            0.25,
+        );
+        assert_approx(
+            AnimationInterpolationCurve::EaseOut.sample_progress(0.5),
+            0.75,
+        );
+        assert_approx(
+            AnimationInterpolationCurve::EaseInOut.sample_progress(0.25),
+            0.125,
+        );
+        assert_approx(
+            AnimationInterpolationCurve::EaseInOut.sample_progress(0.75),
+            0.875,
+        );
+        assert_approx(
+            AnimationInterpolationCurve::Linear.sample_progress(-1.0),
+            0.0,
+        );
+        assert_approx(
+            AnimationInterpolationCurve::Linear.sample_progress(2.0),
+            1.0,
+        );
+        assert_approx(
+            AnimationInterpolationCurve::Linear.sample_progress(f32::INFINITY),
+            0.0,
+        );
+    }
+
+    #[test]
+    fn body_part_translation_sampling_uses_curve_metadata() {
+        let mut current = body_part_pose("body", 0.0, 0.0);
+        let next = body_part_pose("body", 10.0, -10.0);
+
+        current.translation_curve = Some(AnimationInterpolationCurve::Linear);
+        assert_point(
+            interpolate_body_part_translation(
+                current.translation,
+                next.translation,
+                current.translation_curve.unwrap(),
+                0.5,
+            ),
+            5.0,
+            -5.0,
+        );
+
+        current.translation_curve = Some(AnimationInterpolationCurve::EaseIn);
+        assert_point(
+            interpolate_body_part_translation(
+                current.translation,
+                next.translation,
+                current.translation_curve.unwrap(),
+                0.5,
+            ),
+            2.5,
+            -2.5,
+        );
+
+        current.translation_curve = Some(AnimationInterpolationCurve::EaseOut);
+        assert_point(
+            interpolate_body_part_translation(
+                current.translation,
+                next.translation,
+                current.translation_curve.unwrap(),
+                0.5,
+            ),
+            7.5,
+            -7.5,
+        );
+    }
+
+    #[test]
+    fn missing_body_part_translation_curve_defaults_to_step() {
+        let current_frame = AnimationFrame {
+            duration_ticks: 4,
+            body_part_poses: vec![body_part_pose("body", 0.0, 0.0)],
+            layer_poses: Vec::new(),
+            attachment_poses: Vec::new(),
+            attachment_events: Vec::new(),
+            palette_events: Vec::new(),
+            event_markers: Vec::new(),
+            named_boxes: Vec::new(),
+            event_ids: Vec::new(),
+        };
+        let next_frame = AnimationFrame {
+            duration_ticks: 4,
+            body_part_poses: vec![body_part_pose("body", 10.0, 10.0)],
+            layer_poses: Vec::new(),
+            attachment_poses: Vec::new(),
+            attachment_events: Vec::new(),
+            palette_events: Vec::new(),
+            event_markers: Vec::new(),
+            named_boxes: Vec::new(),
+            event_ids: Vec::new(),
+        };
+
+        let sampled =
+            sample_body_part_poses_between_frames(&current_frame, Some(&next_frame), 0.75);
+
+        assert_point(sampled[0].translation, 0.0, 0.0);
+    }
+
+    #[test]
+    fn runtime_body_part_sampler_applies_translation_curve() {
+        let mut clip = sample_humanoid_idle_clip();
+        clip.loop_mode = LoopMode::Loop;
+        clip.view_tracks = vec![ViewAnimationTrack {
+            view: AnimationView::Front,
+            frames: vec![
+                AnimationFrame {
+                    duration_ticks: 4,
+                    body_part_poses: vec![{
+                        let mut pose = body_part_pose("body", 0.0, 0.0);
+                        pose.translation_curve = Some(AnimationInterpolationCurve::EaseInOut);
+                        pose
+                    }],
+                    layer_poses: Vec::new(),
+                    attachment_poses: Vec::new(),
+                    attachment_events: Vec::new(),
+                    palette_events: Vec::new(),
+                    event_markers: Vec::new(),
+                    named_boxes: Vec::new(),
+                    event_ids: Vec::new(),
+                },
+                AnimationFrame {
+                    duration_ticks: 4,
+                    body_part_poses: vec![body_part_pose("body", 8.0, 4.0)],
+                    layer_poses: Vec::new(),
+                    attachment_poses: Vec::new(),
+                    attachment_events: Vec::new(),
+                    palette_events: Vec::new(),
+                    event_markers: Vec::new(),
+                    named_boxes: Vec::new(),
+                    event_ids: Vec::new(),
+                },
+            ],
+        }];
+
+        let sample = sample_animation_body_part_poses(&clip, AnimationView::Front, 2)
+            .expect("runtime sample should resolve");
+
+        assert_eq!(sample.frame_index, 0);
+        assert_eq!(sample.next_frame_index, 1);
+        assert_approx(sample.frame_progress, 0.5);
+        assert_point(sample.body_part_poses[0].translation, 4.0, 2.0);
+    }
+
+    #[test]
     fn attack_sample_carries_event_markers_and_named_boxes() {
         let clip = sample_humanoid_attack_clip();
 
@@ -1501,5 +1847,17 @@ mod tests {
             .flat_map(|track| track.frames.iter())
             .flat_map(|frame| frame.named_boxes.iter())
             .any(|named_box| named_box.box_type == box_type)
+    }
+
+    fn assert_point(point: Point2, expected_x: f32, expected_y: f32) {
+        assert_approx(point.x, expected_x);
+        assert_approx(point.y, expected_y);
+    }
+
+    fn assert_approx(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.0001,
+            "expected {actual} to be approximately {expected}"
+        );
     }
 }

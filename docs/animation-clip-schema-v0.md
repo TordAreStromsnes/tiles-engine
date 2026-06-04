@@ -160,10 +160,16 @@ editor-only onion-skin preview controls for previous and next frames. The
 visibility toggles and opacity slider are React view state only and are not
 serialized into animation clip JSON.
 
+Issue [#274](https://github.com/TordAreStromsnes/tiles-engine/issues/274) adds
+the first Rust runtime sampler for semantic body-part translations. Runtime
+playback now treats missing `translationCurve` metadata as `step` and applies
+the preset curve when resolving matching body-part poses between neighboring
+frames.
+
 ## Known Limits
 
 - V0 defines preset body-part translation curve metadata but does not define
-  custom curve graphs or runtime interpolation playback yet.
+  custom curve graphs yet.
 - V0 does not define inverse kinematics.
 - V0 does not define animation blending.
 - V0 does not define state machines.
