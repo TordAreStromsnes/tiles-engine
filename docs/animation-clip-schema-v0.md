@@ -141,6 +141,11 @@ Manual smoke for this slice:
 - Drag and resize a named box, and confirm the Boxes inspector values update.
 - Select a built-in template clip and confirm handles are visible but locked.
 
+Deferred direct-manipulation follow-ups are tracked separately: curve editing in
+[#209](https://github.com/TordAreStromsnes/tiles-engine/issues/209) and
+onion-skin preview in
+[#210](https://github.com/TordAreStromsnes/tiles-engine/issues/210).
+
 ## Known Limits
 
 - V0 does not define interpolation curves.
