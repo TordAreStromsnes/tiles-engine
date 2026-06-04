@@ -795,8 +795,50 @@ h1 {
   bottom: 18px;
 }
 
+.animation-onion-skin {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.animation-onion-skin-previous {
+  --onion-color: #7ec8e3;
+  --onion-fill: rgba(126, 200, 227, 0.18);
+}
+
+.animation-onion-skin-next {
+  --onion-color: #f2c14e;
+  --onion-fill: rgba(242, 193, 78, 0.18);
+}
+
+.animation-onion-pose-marker {
+  position: absolute;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  color: #f8fafc;
+  background: var(--onion-fill);
+  border: 2px dashed var(--onion-color);
+  border-radius: 50%;
+  box-shadow: 0 6px 12px rgba(12, 24, 36, 0.18);
+  font-size: 8px;
+  font-weight: 900;
+  transform: translate(-50%, -50%);
+}
+
+.animation-onion-box {
+  position: absolute;
+  display: block;
+  background: var(--onion-fill);
+  border: 2px dashed var(--onion-color);
+  border-radius: 3px;
+}
+
 .animation-box-overlay {
   position: absolute;
+  z-index: 3;
   display: block;
   padding: 0;
   pointer-events: auto;
@@ -813,6 +855,7 @@ h1 {
 
 .animation-box-label {
   position: absolute;
+  z-index: 5;
   max-width: 96px;
   padding: 2px 4px;
   overflow: hidden;
@@ -830,6 +873,7 @@ h1 {
 .animation-box-resize-handle,
 .animation-pose-handle {
   position: absolute;
+  z-index: 4;
   display: grid;
   place-items: center;
   padding: 0;
@@ -1093,6 +1137,21 @@ h1 {
   color: #7c8894;
   background: #edf2f6;
   cursor: not-allowed;
+}
+
+.animation-onion-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.animation-onion-controls .field,
+.animation-onion-controls .muted-line {
+  grid-column: 1 / -1;
+}
+
+.animation-onion-controls input[type="range"] {
+  padding-inline: 0;
 }
 
 .muted-line {
