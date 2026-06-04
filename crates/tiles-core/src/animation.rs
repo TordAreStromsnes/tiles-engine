@@ -105,9 +105,21 @@ pub struct AnimationFrame {
 pub struct BodyPartPose {
     pub part_id: String,
     pub translation: Point2,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_curve: Option<AnimationInterpolationCurve>,
     pub rotation_degrees: f32,
     pub scale: Point2,
     pub opacity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnimationInterpolationCurve {
+    Step,
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1091,6 +1103,7 @@ fn body_part_pose(part_id: &str, x: f32, y: f32) -> BodyPartPose {
     BodyPartPose {
         part_id: part_id.to_string(),
         translation: Point2 { x, y },
+        translation_curve: None,
         rotation_degrees: 0.0,
         scale: Point2 { x: 1.0, y: 1.0 },
         opacity: 1.0,
@@ -1267,6 +1280,25 @@ mod tests {
         assert_eq!(clip.source.source_type, AnimationClipSourceType::Custom);
         assert!(!clip.source.read_only);
         assert!(cardinal_views_present(&clip));
+    }
+
+    #[test]
+    fn body_part_translation_curve_metadata_round_trips() {
+        let mut clip = sample_humanoid_walk_clip();
+        let body_pose = &mut clip.view_tracks[0].frames[0].body_part_poses[0];
+        body_pose.translation_curve = Some(AnimationInterpolationCurve::EaseInOut);
+
+        let json = serde_json::to_string_pretty(&clip).expect("clip should serialize");
+        let loaded: AnimationClip = serde_json::from_str(&json).expect("clip should deserialize");
+
+        loaded
+            .validate()
+            .expect("clip with curve metadata should validate");
+        assert!(json.contains("\"translationCurve\": \"easeInOut\""));
+        assert_eq!(
+            loaded.view_tracks[0].frames[0].body_part_poses[0].translation_curve,
+            Some(AnimationInterpolationCurve::EaseInOut)
+        );
     }
 
     #[test]
