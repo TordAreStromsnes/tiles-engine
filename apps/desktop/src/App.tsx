@@ -1372,6 +1372,7 @@ export function App() {
     useState<ProjectTemplateCreateResult>(fallbackProjectTemplateResult);
   const [projectTemplateWorkflowState, setProjectTemplateWorkflowState] =
     useState<ProjectTemplateWorkflowState>("idle");
+  const [activeProjectRootOverride, setActiveProjectRootOverride] = useState("");
   const [projectHistoryResult, setProjectHistoryResult] =
     useState<ProjectHistoryListResult>(fallbackProjectHistoryResult);
   const [selectedProjectHistoryEntryId, setSelectedProjectHistoryEntryId] = useState("");
@@ -1812,12 +1813,22 @@ export function App() {
   }, [batchSpriteImportRows, selectedBatchSpriteImportRowId]);
 
   const activeProjectRoot = useMemo(() => {
+    const overrideRoot = activeProjectRootOverride.trim();
+    if (overrideRoot) {
+      return overrideRoot;
+    }
+
     if (projectTemplateResult.ok && projectTemplateResult.projectRoot.trim()) {
       return projectTemplateResult.projectRoot;
     }
 
     return spriteImportRequest.projectRoot.trim() || projectTemplateRequest.projectRoot.trim();
-  }, [projectTemplateRequest.projectRoot, projectTemplateResult, spriteImportRequest.projectRoot]);
+  }, [
+    activeProjectRootOverride,
+    projectTemplateRequest.projectRoot,
+    projectTemplateResult,
+    spriteImportRequest.projectRoot,
+  ]);
 
   const selectedProjectHistoryEntry = useMemo(
     () =>
@@ -1943,6 +1954,34 @@ export function App() {
           message: String(error),
         });
       });
+  };
+
+  const reviewRecoveryProjectCopy = () => {
+    const recoveryRoot = projectHistoryRestoreResult.recoveryRoot?.trim();
+
+    if (!projectHistoryRestoreResult.ok || !recoveryRoot) {
+      setProjectHistoryWorkflowState("error");
+      setProjectHistoryRestoreResult({
+        ...projectHistoryRestoreResult,
+        message: "Restore a recovery copy before reviewing it.",
+      });
+      return;
+    }
+
+    setActiveProjectRootOverride(recoveryRoot);
+    setProjectTemplateRequest((currentRequest) => ({
+      ...currentRequest,
+      projectRoot: recoveryRoot,
+    }));
+    setSpriteImportRequest((currentRequest) => ({
+      ...currentRequest,
+      projectRoot: recoveryRoot,
+    }));
+    setProjectHistoryRestoreResult((currentResult) => ({
+      ...currentResult,
+      message: `Reviewing recovery copy at ${recoveryRoot}.`,
+    }));
+    refreshProjectHistory(recoveryRoot);
   };
 
   useEffect(() => {
@@ -2247,6 +2286,10 @@ export function App() {
   };
 
   const updateSpriteImportRequest = (changes: Partial<SpriteAssetImportRequest>) => {
+    if (Object.prototype.hasOwnProperty.call(changes, "projectRoot")) {
+      setActiveProjectRootOverride("");
+    }
+
     setSpriteImportRequest((currentRequest) => ({ ...currentRequest, ...changes }));
   };
 
@@ -2351,6 +2394,10 @@ export function App() {
   };
 
   const updateProjectTemplateRequest = (changes: Partial<ProjectTemplateCreateRequest>) => {
+    if (Object.prototype.hasOwnProperty.call(changes, "projectRoot")) {
+      setActiveProjectRootOverride("");
+    }
+
     setProjectTemplateRequest((currentRequest) => ({ ...currentRequest, ...changes }));
   };
 
@@ -2380,6 +2427,7 @@ export function App() {
         setProjectTemplateWorkflowState(response.ok ? "created" : "error");
 
         if (response.ok) {
+          setActiveProjectRootOverride("");
           setSpriteImportRequest((currentRequest) => ({
             ...currentRequest,
             projectRoot: response.projectRoot,
@@ -2613,6 +2661,7 @@ export function App() {
                 onRefresh={() => refreshProjectHistory()}
                 onRestore={restoreSelectedProjectHistoryEntry}
                 onSelectEntry={setSelectedProjectHistoryEntryId}
+                onUseRecoveryCopy={reviewRecoveryProjectCopy}
               />
             ) : activePanel === "Menus" && selectedMenu && selectedSettingsGroup ? (
               <MenuSettingsInspector
@@ -4175,6 +4224,7 @@ type ProjectHistoryInspectorProps = {
   onSelectEntry: (entryId: string) => void;
   onRefresh: () => void;
   onRestore: () => void;
+  onUseRecoveryCopy: () => void;
 };
 
 function ProjectHistoryInspector({
@@ -4187,9 +4237,11 @@ function ProjectHistoryInspector({
   onSelectEntry,
   onRefresh,
   onRestore,
+  onUseRecoveryCopy,
 }: ProjectHistoryInspectorProps) {
   const busy = state === "refreshing" || state === "restoring";
   const canRestore = shellState === "desktop" && Boolean(entry?.restoreAvailable) && !busy;
+  const canUseRecoveryCopy = Boolean(restoreResult.ok && restoreResult.recoveryRoot) && !busy;
 
   return (
     <div className="history-inspector">
@@ -4228,6 +4280,9 @@ function ProjectHistoryInspector({
         </button>
         <button disabled={!canRestore} onClick={onRestore} type="button">
           {state === "restoring" ? "Restoring..." : "Restore Copy"}
+        </button>
+        <button disabled={!canUseRecoveryCopy} onClick={onUseRecoveryCopy} type="button">
+          Review Copy
         </button>
       </div>
 
