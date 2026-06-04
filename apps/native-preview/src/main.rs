@@ -14,8 +14,9 @@ use tiles_renderer::{
     preview_gpu_light_mask_batch, preview_lighting_overlay_batch, preview_snapshot,
     preview_sprite_batch, preview_text_atlas_pixels, preview_texture_atlases, Camera2d,
     OverlayTextLayoutContext, PreviewGpuLightMaskBatch, PreviewGpuLightMaskInstance,
-    PreviewGpuLightMaskKind, PreviewLightFalloff, PreviewLighting, PreviewScene, PreviewSnapshot,
-    SpriteBatch, TextureAtlas, TextureFilterMode, TextureRect, PREVIEW_TEXT_ATLAS_ID,
+    PreviewGpuLightMaskKind, PreviewGpuLightOccluderInstance, PreviewGpuLightOccluderKind,
+    PreviewLightFalloff, PreviewLighting, PreviewScene, PreviewSnapshot, SpriteBatch, TextureAtlas,
+    TextureFilterMode, TextureRect, PREVIEW_TEXT_ATLAS_ID,
 };
 use wgpu::util::DeviceExt;
 use winit::{
@@ -44,6 +45,7 @@ const QUAD_VERTICES: &[Vertex] = &[
 ];
 const QUAD_INDICES: &[u16] = &[0, 1, 2, 0, 2, 3];
 const MAX_INSTANCES: u64 = 2048;
+const MAX_LIGHT_OCCLUDERS: usize = 64;
 const SHADER: &str = r#"
 struct VertexIn {
     @location(0) position: vec2<f32>,
@@ -87,6 +89,21 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
 }
 "#;
 const LIGHT_MASK_SHADER: &str = r#"
+const MAX_LIGHT_OCCLUDERS: u32 = 64u;
+
+struct LightOccluder {
+    data0: vec4<f32>,
+    data1: vec4<f32>,
+};
+
+struct LightOccluderBlock {
+    count: vec4<u32>,
+    occluders: array<LightOccluder, 64>,
+};
+
+@group(0) @binding(0)
+var<uniform> light_occluders: LightOccluderBlock;
+
 struct VertexIn {
     @location(0) position: vec2<f32>,
     @location(1) offset: vec2<f32>,
@@ -94,6 +111,7 @@ struct VertexIn {
     @location(3) color: vec4<f32>,
     @location(4) params: vec4<f32>,
     @location(5) direction: vec2<f32>,
+    @location(6) world: vec4<f32>,
 };
 
 struct VertexOut {
@@ -102,6 +120,7 @@ struct VertexOut {
     @location(1) color: vec4<f32>,
     @location(2) params: vec4<f32>,
     @location(3) direction: vec2<f32>,
+    @location(4) world: vec4<f32>,
 };
 
 @vertex
@@ -112,6 +131,7 @@ fn vs_light_mask(vertex: VertexIn) -> VertexOut {
     out.color = vertex.color;
     out.params = vertex.params;
     out.direction = vertex.direction;
+    out.world = vertex.world;
     return out;
 }
 
@@ -127,6 +147,116 @@ fn falloff_strength(falloff_code: f32, normalized_distance: f32) -> f32 {
     }
 
     return remaining / (1.0 + normalized_distance * normalized_distance * 8.0);
+}
+
+fn point_in_rect(point: vec2<f32>, min_corner: vec2<f32>, max_corner: vec2<f32>) -> bool {
+    return point.x >= min_corner.x
+        && point.x <= max_corner.x
+        && point.y >= min_corner.y
+        && point.y <= max_corner.y;
+}
+
+fn orientation(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+fn point_on_segment(point: vec2<f32>, start: vec2<f32>, end: vec2<f32>) -> bool {
+    return point.x >= min(start.x, end.x)
+        && point.x <= max(start.x, end.x)
+        && point.y >= min(start.y, end.y)
+        && point.y <= max(start.y, end.y);
+}
+
+fn segments_intersect(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, d: vec2<f32>) -> bool {
+    let ab_c = orientation(a, b, c);
+    let ab_d = orientation(a, b, d);
+    let cd_a = orientation(c, d, a);
+    let cd_b = orientation(c, d, b);
+
+    if abs(ab_c) <= 0.000001 && point_on_segment(c, a, b) {
+        return true;
+    }
+    if abs(ab_d) <= 0.000001 && point_on_segment(d, a, b) {
+        return true;
+    }
+    if abs(cd_a) <= 0.000001 && point_on_segment(a, c, d) {
+        return true;
+    }
+    if abs(cd_b) <= 0.000001 && point_on_segment(b, c, d) {
+        return true;
+    }
+
+    return (ab_c > 0.0) != (ab_d > 0.0) && (cd_a > 0.0) != (cd_b > 0.0);
+}
+
+fn segment_intersects_rect(
+    segment_start: vec2<f32>,
+    segment_end: vec2<f32>,
+    center: vec2<f32>,
+    half_extent: vec2<f32>,
+) -> bool {
+    let min_corner = center - half_extent;
+    let max_corner = center + half_extent;
+
+    if point_in_rect(segment_start, min_corner, max_corner) || point_in_rect(segment_end, min_corner, max_corner) {
+        return true;
+    }
+
+    let top_left = vec2<f32>(min_corner.x, min_corner.y);
+    let top_right = vec2<f32>(max_corner.x, min_corner.y);
+    let bottom_left = vec2<f32>(min_corner.x, max_corner.y);
+    let bottom_right = vec2<f32>(max_corner.x, max_corner.y);
+
+    return segments_intersect(segment_start, segment_end, top_left, top_right)
+        || segments_intersect(segment_start, segment_end, top_right, bottom_right)
+        || segments_intersect(segment_start, segment_end, bottom_right, bottom_left)
+        || segments_intersect(segment_start, segment_end, bottom_left, top_left);
+}
+
+fn segment_intersects_circle(
+    segment_start: vec2<f32>,
+    segment_end: vec2<f32>,
+    center: vec2<f32>,
+    radius: f32,
+) -> bool {
+    let segment = segment_end - segment_start;
+    let length_squared = dot(segment, segment);
+
+    if length_squared <= 0.000001 {
+        return distance(segment_start, center) <= radius;
+    }
+
+    let t = clamp(dot(center - segment_start, segment) / length_squared, 0.0, 1.0);
+    let closest = segment_start + segment * t;
+    return distance(closest, center) <= radius;
+}
+
+fn occlusion_multiplier(segment_start: vec2<f32>, segment_end: vec2<f32>) -> f32 {
+    var multiplier = 1.0;
+    let occluder_count = min(light_occluders.count.x, MAX_LIGHT_OCCLUDERS);
+
+    for (var index = 0u; index < occluder_count; index = index + 1u) {
+        let occluder = light_occluders.occluders[index];
+        let kind = occluder.data0.x;
+        let opacity = clamp(occluder.data0.y, 0.0, 1.0);
+        let center = occluder.data1.xy;
+        let half_extent_or_radius = occluder.data1.zw;
+        var blocked = false;
+
+        if kind > 0.5 && kind < 1.5 {
+            blocked = segment_intersects_rect(segment_start, segment_end, center, half_extent_or_radius);
+        }
+
+        if kind > 1.5 {
+            blocked = segment_intersects_circle(segment_start, segment_end, center, half_extent_or_radius.x);
+        }
+
+        if blocked {
+            multiplier = multiplier * (1.0 - opacity);
+        }
+    }
+
+    return clamp(multiplier, 0.0, 1.0);
 }
 
 @fragment
@@ -155,8 +285,11 @@ fn fs_light_mask(fragment: VertexOut) -> @location(0) vec4<f32> {
         cone_factor = smoothstep(cone_half_angle_cos, min(1.0, cone_half_angle_cos + 0.08), angle_match);
     }
 
+    let light_world = fragment.world.xy;
+    let target_world = light_world + fragment.local * fragment.world.z;
+    let occlusion = occlusion_multiplier(light_world, target_world);
     let alpha = clamp(
-        intensity * falloff_strength(falloff_code, distance_from_light) * cone_factor,
+        intensity * falloff_strength(falloff_code, distance_from_light) * cone_factor * occlusion,
         0.0,
         1.0,
     );
@@ -220,15 +353,17 @@ struct LightMaskRaw {
     color: [f32; 4],
     params: [f32; 4],
     direction: [f32; 2],
+    world: [f32; 4],
 }
 
 impl LightMaskRaw {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         1 => Float32x2,
         2 => Float32x2,
         3 => Float32x4,
         4 => Float32x4,
-        5 => Float32x2
+        5 => Float32x2,
+        6 => Float32x4
     ];
 
     fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -237,6 +372,34 @@ impl LightMaskRaw {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &Self::ATTRIBUTES,
         }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightOccluderUniform {
+    data0: [f32; 4],
+    data1: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightOccluderBlock {
+    count: [u32; 4],
+    occluders: [LightOccluderUniform; MAX_LIGHT_OCCLUDERS],
+}
+
+impl LightOccluderBlock {
+    fn from_mask(mask: &PreviewGpuLightMaskBatch) -> Self {
+        let mut block = Self::zeroed();
+        let count = mask.occluders.len().min(MAX_LIGHT_OCCLUDERS);
+        block.count = [count as u32, 0, 0, 0];
+
+        for (index, occluder) in mask.occluders.iter().take(MAX_LIGHT_OCCLUDERS).enumerate() {
+            block.occluders[index] = light_occluder_uniform(occluder);
+        }
+
+        block
     }
 }
 
@@ -319,6 +482,8 @@ struct PreviewRenderer<'window> {
     index_buffer: wgpu::Buffer,
     instance_buffer: wgpu::Buffer,
     light_mask_instance_buffer: wgpu::Buffer,
+    light_occluder_buffer: wgpu::Buffer,
+    light_occluder_bind_group: wgpu::BindGroup,
     lighting_instance_buffer: wgpu::Buffer,
     overlay_instance_buffer: wgpu::Buffer,
     index_count: u32,
@@ -458,10 +623,24 @@ impl<'window> PreviewRenderer<'window> {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
+        let light_occluder_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("tiles-preview-light-occluder-bind-group-layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
         let light_mask_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("tiles-preview-light-mask-pipeline-layout"),
-                bind_group_layouts: &[],
+                bind_group_layouts: &[&light_occluder_bind_group_layout],
                 push_constant_ranges: &[],
             });
         let light_mask_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -528,6 +707,20 @@ impl<'window> PreviewRenderer<'window> {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let light_occluder_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tiles-preview-light-occluders"),
+            size: std::mem::size_of::<LightOccluderBlock>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let light_occluder_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tiles-preview-light-occluder-bind-group"),
+            layout: &light_occluder_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: light_occluder_buffer.as_entire_binding(),
+            }],
+        });
         let lighting_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tiles-preview-lighting-instances"),
             size: MAX_INSTANCES * std::mem::size_of::<InstanceRaw>() as u64,
@@ -559,6 +752,8 @@ impl<'window> PreviewRenderer<'window> {
             index_buffer,
             instance_buffer,
             light_mask_instance_buffer,
+            light_occluder_buffer,
+            light_occluder_bind_group,
             lighting_instance_buffer,
             overlay_instance_buffer,
             index_count: QUAD_INDICES.len() as u32,
@@ -587,6 +782,7 @@ impl<'window> PreviewRenderer<'window> {
             build_instances(&self.scene, &self.camera, elapsed_seconds, &self.atlases);
         let light_mask = preview_gpu_light_mask_batch(&self.lighting, &self.camera);
         let light_mask_instances = build_light_mask_instances(&light_mask);
+        let light_occluder_block = LightOccluderBlock::from_mask(&light_mask);
         let lighting_instances = self
             .lighting_debug_overlay
             .then(|| build_lighting_instances(&self.lighting, &self.camera, &self.atlases));
@@ -609,6 +805,11 @@ impl<'window> PreviewRenderer<'window> {
                 bytemuck::cast_slice(&light_mask_instances),
             );
         }
+        self.queue.write_buffer(
+            &self.light_occluder_buffer,
+            0,
+            bytemuck::bytes_of(&light_occluder_block),
+        );
         if let Some(lighting_instances) = &lighting_instances {
             self.queue.write_buffer(
                 &self.lighting_instance_buffer,
@@ -678,6 +879,7 @@ impl<'window> PreviewRenderer<'window> {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.light_mask_pipeline);
+            pass.set_bind_group(0, &self.light_occluder_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_vertex_buffer(1, self.light_mask_instance_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
@@ -805,10 +1007,28 @@ async fn run(args: PreviewArgs) -> Result<(), PreviewError> {
             ""
         }
     );
+    let startup_light_mask = preview_gpu_light_mask_batch(&lighting, &camera);
+    println!(
+        "lighting occlusion: {} GPU occluder(s), max {}",
+        startup_light_mask.occluders.len().min(MAX_LIGHT_OCCLUDERS),
+        MAX_LIGHT_OCCLUDERS
+    );
     for probe in &lighting.probes {
         println!(
             "lighting probe {} at ({:.2}, {:.2}) total {:.2} direct {:.2}",
             probe.id, probe.position[0], probe.position[1], probe.total_level, probe.direct_level
+        );
+    }
+    for diagnostic in &startup_light_mask.probe_diagnostics {
+        println!(
+            "lighting probe diagnostic {} renderer total {:.2} direct {:.2}, runtime total {:.2} direct {:.2}, delta total {:.2} direct {:.2}",
+            diagnostic.id,
+            diagnostic.renderer_total_level,
+            diagnostic.renderer_direct_level,
+            diagnostic.expected_total_level,
+            diagnostic.expected_direct_level,
+            diagnostic.total_delta,
+            diagnostic.direct_delta
         );
     }
 
@@ -917,6 +1137,7 @@ fn build_light_mask_instances(mask: &PreviewGpuLightMaskBatch) -> Vec<LightMaskR
             ],
             params: [mask.ambient_intensity, 2.0, 0.0, -1.0],
             direction: [1.0, 0.0],
+            world: [0.0, 0.0, 0.0, 0.0],
         });
     }
 
@@ -936,6 +1157,12 @@ fn light_mask_raw(light: &PreviewGpuLightMaskInstance) -> LightMaskRaw {
             light.cone_half_angle_cos,
         ],
         direction: light.direction_unit,
+        world: [
+            light.center_world[0],
+            light.center_world[1],
+            light.radius_world,
+            0.0,
+        ],
     }
 }
 
@@ -951,6 +1178,30 @@ fn light_mask_falloff_code(falloff: PreviewLightFalloff) -> f32 {
         PreviewLightFalloff::Linear => 0.0,
         PreviewLightFalloff::Smooth => 1.0,
         PreviewLightFalloff::InverseSquared => 2.0,
+    }
+}
+
+fn light_occluder_uniform(occluder: &PreviewGpuLightOccluderInstance) -> LightOccluderUniform {
+    LightOccluderUniform {
+        data0: [
+            light_occluder_kind_code(occluder.kind),
+            occluder.opacity,
+            0.0,
+            0.0,
+        ],
+        data1: [
+            occluder.center_world[0],
+            occluder.center_world[1],
+            occluder.half_extent_or_radius[0],
+            occluder.half_extent_or_radius[1],
+        ],
+    }
+}
+
+fn light_occluder_kind_code(kind: PreviewGpuLightOccluderKind) -> f32 {
+    match kind {
+        PreviewGpuLightOccluderKind::Rect => 1.0,
+        PreviewGpuLightOccluderKind::Circle => 2.0,
     }
 }
 
@@ -1320,6 +1571,7 @@ mod tests {
             .expect("point light raw instance should exist");
         assert!(point.scale[0] > 0.0);
         assert_eq!(point.params[2], 1.0);
+        assert!(point.world[2] > 0.0);
 
         let cone = instances
             .iter()
@@ -1327,6 +1579,20 @@ mod tests {
             .expect("cone light raw instance should exist");
         assert_eq!(cone.direction, [1.0, 0.0]);
         assert!(cone.params[3] > 0.9);
+        assert_eq!(cone.world[0], -0.48);
+    }
+
+    #[test]
+    fn light_occluder_block_encodes_rect_and_circle_budget() {
+        let snapshot = preview_snapshot(&default_preview_scene(), 0.0);
+        let mask = preview_gpu_light_mask_batch(&snapshot.lighting, &snapshot.camera);
+        let block = LightOccluderBlock::from_mask(&mask);
+
+        assert_eq!(block.count[0], 2);
+        assert_eq!(block.occluders[0].data0[0], 1.0);
+        assert_eq!(block.occluders[0].data0[1], 0.8);
+        assert_eq!(block.occluders[1].data0[0], 2.0);
+        assert_eq!(block.occluders[1].data0[1], 0.75);
     }
 
     #[test]
