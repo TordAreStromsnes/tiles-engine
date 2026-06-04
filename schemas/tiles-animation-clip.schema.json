@@ -217,6 +217,9 @@
         "translation": {
           "$ref": "#/$defs/point2"
         },
+        "translationCurve": {
+          "$ref": "#/$defs/interpolationCurve"
+        },
         "rotationDegrees": {
           "type": "number"
         },
@@ -229,6 +232,10 @@
           "maximum": 1.0
         }
       }
+    },
+    "interpolationCurve": {
+      "type": "string",
+      "enum": ["step", "linear", "easeIn", "easeOut", "easeInOut"]
     },
     "layerPose": {
       "type": "object",

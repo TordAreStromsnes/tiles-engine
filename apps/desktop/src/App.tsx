@@ -454,10 +454,13 @@ type AnimationFrame = {
 type AnimationBodyPartPose = {
   partId: string;
   translation: Point2;
+  translationCurve?: AnimationInterpolationCurve;
   rotationDegrees: number;
   scale: Point2;
   opacity: number;
 };
+
+type AnimationInterpolationCurve = "step" | "linear" | "easeIn" | "easeOut" | "easeInOut";
 
 type AnimationLayerPose = {
   layerId: string;
@@ -771,6 +774,14 @@ type SaveWorkflowState =
 type ProjectTemplateWorkflowState = "idle" | "creating" | "created" | "error";
 type ProjectHistoryWorkflowState = "idle" | "refreshing" | "restoring" | "restored" | "error";
 type BatchSpriteImportWorkflowState = "idle" | "reviewing" | "importing" | "imported" | "error";
+
+const animationInterpolationCurveOptions: AnimationInterpolationCurve[] = [
+  "step",
+  "linear",
+  "easeIn",
+  "easeOut",
+  "easeInOut",
+];
 
 const emptyRuntimeSafetyBudgetUsage: RuntimeSafetyBudgetUsage = {
   textureDimensionPx: 0,
@@ -3955,6 +3966,25 @@ function AnimationTimelineInspector({
                       }))
                     }
                   />
+                  <label className="field">
+                    <span>Curve</span>
+                    <select
+                      disabled={readOnly}
+                      value={pose.translationCurve ?? "step"}
+                      onChange={(event) =>
+                        onUpdateBodyPartPose(index, (currentPose) => ({
+                          ...currentPose,
+                          translationCurve: event.target.value as AnimationInterpolationCurve,
+                        }))
+                      }
+                    >
+                      {animationInterpolationCurveOptions.map((curve) => (
+                        <option key={curve} value={curve}>
+                          {animationInterpolationCurveLabel(curve)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
               </div>
             ))}
@@ -5853,6 +5883,21 @@ function batchSpriteImportMetadataReviewLabel(result?: BatchSpriteAssetImportIte
   }
 
   return result.warnings.length > 0 ? "Needs metadata review" : "Complete";
+}
+
+function animationInterpolationCurveLabel(curve: AnimationInterpolationCurve) {
+  switch (curve) {
+    case "linear":
+      return "Linear";
+    case "easeIn":
+      return "Ease in";
+    case "easeOut":
+      return "Ease out";
+    case "easeInOut":
+      return "Ease in/out";
+    case "step":
+      return "Step";
+  }
 }
 
 const ANIMATION_BOX_PIXELS_PER_UNIT = 3;

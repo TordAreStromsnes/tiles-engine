@@ -70,7 +70,10 @@ Each frame stores:
 
 - `durationTicks`: frame duration in clip ticks.
 - `bodyPartPoses`: semantic rig part transforms such as `body`, `head`, or
-  `clothingTop`. This is the primary path for future character rebaking.
+  `clothingTop`. This is the primary path for future character rebaking. A
+  body-part pose may also set `translationCurve` to `step`, `linear`, `easeIn`,
+  `easeOut`, or `easeInOut`; missing values use the deterministic `step`
+  default for existing clips.
 - `layerPoses`: per-layer translation, rotation, scale, and opacity.
 - `attachmentPoses`: per-attachment translation and rotation offsets.
 - `attachmentEvents`: discrete attachment actions such as triggering a footstep
@@ -145,6 +148,12 @@ Deferred direct-manipulation follow-ups are tracked separately: curve editing in
 [#209](https://github.com/TordAreStromsnes/tiles-engine/issues/209) and
 onion-skin preview in
 [#210](https://github.com/TordAreStromsnes/tiles-engine/issues/210).
+
+Issue [#209](https://github.com/TordAreStromsnes/tiles-engine/issues/209) adds
+the first curve editing surface by exposing `translationCurve` for semantic
+body-part pose translation in the Body Parts inspector. This is editor-visible
+metadata first; runtime playback can continue to treat missing values as
+`step` until a later interpolation evaluator consumes the curve metadata.
 
 ## Known Limits
 
