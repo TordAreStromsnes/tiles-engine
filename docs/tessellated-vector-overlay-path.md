@@ -51,6 +51,9 @@ Future `OverlayMeshBatch`:
 - indices for triangle lists;
 - source primitive bounds for culling and diagnostics.
 
+The concrete V1 contract starts in
+[Overlay Mesh Batch Contract](./overlay-mesh-batch-contract.md).
+
 The first implementation can restrict paths to polylines, arrowheads, bevel or
 round joins, and filled convex polygons. Curves can flatten to polylines with a
 fixed tolerance before full curve tessellation is needed.

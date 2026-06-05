@@ -182,6 +182,51 @@ pub struct OverlayPrimitiveBatch {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OverlayMeshBatch {
+    pub id: String,
+    pub vertices: Vec<OverlayMeshVertex>,
+    pub indices: Vec<u32>,
+    pub source_primitives: Vec<OverlayMeshSourcePrimitive>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayMeshVertex {
+    pub position: [f32; 2],
+    pub color: [f32; 4],
+    pub layer: i32,
+    pub depth: f32,
+    pub source_order: u32,
+    pub source_primitive_id: String,
+    pub antialias_fringe: Option<OverlayMeshAntialiasFringe>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayMeshAntialiasFringe {
+    pub distance: f32,
+    pub coverage: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayMeshSourcePrimitive {
+    pub id: String,
+    pub bounds: OverlayMeshBounds,
+    pub layer: i32,
+    pub depth: f32,
+    pub source_order: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayMeshBounds {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OverlayPrimitive {
     pub id: String,
     pub shape: OverlayPrimitiveShape,
@@ -494,6 +539,48 @@ pub enum OverlayPrimitiveValidationError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum OverlayMeshValidationError {
+    EmptyBatchId,
+    EmptySourcePrimitiveId,
+    DuplicateSourcePrimitiveId {
+        id: String,
+    },
+    InvalidSourcePrimitiveBounds {
+        id: String,
+    },
+    InvalidSourcePrimitiveDepth {
+        id: String,
+    },
+    InvalidIndexCount {
+        index_count: usize,
+    },
+    InvalidIndex {
+        index_position: usize,
+        index_value: u32,
+        vertex_count: usize,
+    },
+    InvalidVertexPosition {
+        vertex_index: usize,
+    },
+    InvalidVertexColor {
+        vertex_index: usize,
+    },
+    InvalidVertexDepth {
+        vertex_index: usize,
+    },
+    EmptyVertexSourcePrimitiveId {
+        vertex_index: usize,
+    },
+    UnknownVertexSourcePrimitiveId {
+        vertex_index: usize,
+        source_primitive_id: String,
+    },
+    InvalidAntialiasFringe {
+        vertex_index: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum OverlayTextValidationError {
     EmptyBatchId,
     EmptyLabelId,
@@ -667,6 +754,69 @@ impl fmt::Display for OverlayPrimitiveValidationError {
 }
 
 impl Error for OverlayPrimitiveValidationError {}
+
+impl fmt::Display for OverlayMeshValidationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyBatchId => write!(formatter, "overlay mesh batch id cannot be empty"),
+            Self::EmptySourcePrimitiveId => {
+                write!(formatter, "overlay mesh source primitive id cannot be empty")
+            }
+            Self::DuplicateSourcePrimitiveId { id } => {
+                write!(formatter, "duplicate overlay mesh source primitive '{id}'")
+            }
+            Self::InvalidSourcePrimitiveBounds { id } => write!(
+                formatter,
+                "overlay mesh source primitive '{id}' has invalid bounds"
+            ),
+            Self::InvalidSourcePrimitiveDepth { id } => write!(
+                formatter,
+                "overlay mesh source primitive '{id}' has invalid depth"
+            ),
+            Self::InvalidIndexCount { index_count } => write!(
+                formatter,
+                "overlay mesh index count {index_count} is not a triangle list"
+            ),
+            Self::InvalidIndex {
+                index_position,
+                index_value,
+                vertex_count,
+            } => write!(
+                formatter,
+                "overlay mesh index {index_position} points to vertex {index_value}, but only {vertex_count} vertices exist"
+            ),
+            Self::InvalidVertexPosition { vertex_index } => write!(
+                formatter,
+                "overlay mesh vertex {vertex_index} has an invalid position"
+            ),
+            Self::InvalidVertexColor { vertex_index } => write!(
+                formatter,
+                "overlay mesh vertex {vertex_index} has an invalid color"
+            ),
+            Self::InvalidVertexDepth { vertex_index } => write!(
+                formatter,
+                "overlay mesh vertex {vertex_index} has an invalid depth"
+            ),
+            Self::EmptyVertexSourcePrimitiveId { vertex_index } => write!(
+                formatter,
+                "overlay mesh vertex {vertex_index} has an empty source primitive id"
+            ),
+            Self::UnknownVertexSourcePrimitiveId {
+                vertex_index,
+                source_primitive_id,
+            } => write!(
+                formatter,
+                "overlay mesh vertex {vertex_index} references unknown source primitive '{source_primitive_id}'"
+            ),
+            Self::InvalidAntialiasFringe { vertex_index } => write!(
+                formatter,
+                "overlay mesh vertex {vertex_index} has invalid antialias fringe metadata"
+            ),
+        }
+    }
+}
+
+impl Error for OverlayMeshValidationError {}
 
 impl fmt::Display for OverlayTextValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1739,6 +1889,133 @@ impl SpriteInstance {
         }
 
         Ok(())
+    }
+}
+
+impl OverlayMeshBatch {
+    pub fn validate(&self) -> Result<(), OverlayMeshValidationError> {
+        if self.id.trim().is_empty() {
+            return Err(OverlayMeshValidationError::EmptyBatchId);
+        }
+
+        if self.indices.len() % 3 != 0 {
+            return Err(OverlayMeshValidationError::InvalidIndexCount {
+                index_count: self.indices.len(),
+            });
+        }
+
+        let mut source_ids = std::collections::HashSet::new();
+        for source in &self.source_primitives {
+            source.validate()?;
+            if !source_ids.insert(source.id.as_str()) {
+                return Err(OverlayMeshValidationError::DuplicateSourcePrimitiveId {
+                    id: source.id.clone(),
+                });
+            }
+        }
+
+        for (vertex_index, vertex) in self.vertices.iter().enumerate() {
+            vertex.validate(vertex_index, &source_ids)?;
+        }
+
+        let vertex_count = self.vertices.len();
+        for (index_position, index_value) in self.indices.iter().copied().enumerate() {
+            if index_value as usize >= vertex_count {
+                return Err(OverlayMeshValidationError::InvalidIndex {
+                    index_position,
+                    index_value,
+                    vertex_count,
+                });
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl OverlayMeshVertex {
+    fn validate(
+        &self,
+        vertex_index: usize,
+        source_ids: &std::collections::HashSet<&str>,
+    ) -> Result<(), OverlayMeshValidationError> {
+        if self.position.iter().any(|value| !value.is_finite()) {
+            return Err(OverlayMeshValidationError::InvalidVertexPosition { vertex_index });
+        }
+
+        if self
+            .color
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        {
+            return Err(OverlayMeshValidationError::InvalidVertexColor { vertex_index });
+        }
+
+        if !self.depth.is_finite() {
+            return Err(OverlayMeshValidationError::InvalidVertexDepth { vertex_index });
+        }
+
+        if self.source_primitive_id.trim().is_empty() {
+            return Err(OverlayMeshValidationError::EmptyVertexSourcePrimitiveId { vertex_index });
+        }
+
+        if !source_ids.contains(self.source_primitive_id.as_str()) {
+            return Err(OverlayMeshValidationError::UnknownVertexSourcePrimitiveId {
+                vertex_index,
+                source_primitive_id: self.source_primitive_id.clone(),
+            });
+        }
+
+        if self
+            .antialias_fringe
+            .is_some_and(|fringe| !fringe.is_valid())
+        {
+            return Err(OverlayMeshValidationError::InvalidAntialiasFringe { vertex_index });
+        }
+
+        Ok(())
+    }
+}
+
+impl OverlayMeshAntialiasFringe {
+    fn is_valid(self) -> bool {
+        self.distance.is_finite()
+            && self.distance >= 0.0
+            && self.coverage.is_finite()
+            && (0.0..=1.0).contains(&self.coverage)
+    }
+}
+
+impl OverlayMeshSourcePrimitive {
+    fn validate(&self) -> Result<(), OverlayMeshValidationError> {
+        if self.id.trim().is_empty() {
+            return Err(OverlayMeshValidationError::EmptySourcePrimitiveId);
+        }
+
+        if !self.depth.is_finite() {
+            return Err(OverlayMeshValidationError::InvalidSourcePrimitiveDepth {
+                id: self.id.clone(),
+            });
+        }
+
+        if !self.bounds.is_valid() {
+            return Err(OverlayMeshValidationError::InvalidSourcePrimitiveBounds {
+                id: self.id.clone(),
+            });
+        }
+
+        Ok(())
+    }
+}
+
+impl OverlayMeshBounds {
+    fn is_valid(self) -> bool {
+        self.min
+            .iter()
+            .chain(self.max.iter())
+            .all(|value| value.is_finite())
+            && self.min[0] <= self.max[0]
+            && self.min[1] <= self.max[1]
     }
 }
 
@@ -4569,6 +4846,74 @@ mod tests {
     }
 
     #[test]
+    fn overlay_mesh_batch_validates_and_serializes_for_editor_transfer() {
+        let batch = sample_overlay_mesh_batch();
+
+        batch.validate().expect("mesh batch should validate");
+        assert_eq!(batch.indices, vec![0, 1, 2]);
+        assert_eq!(batch.vertices[0].source_primitive_id, "guide.arrow");
+        assert_eq!(batch.vertices[0].layer, 42);
+        assert_eq!(batch.vertices[0].source_order, 7);
+
+        let json = serde_json::to_string(&batch).expect("mesh batch should serialize");
+
+        assert!(json.contains("sourcePrimitiveId"));
+        assert!(json.contains("antialiasFringe"));
+    }
+
+    #[test]
+    fn overlay_mesh_batch_rejects_invalid_index_bounds() {
+        let mut batch = sample_overlay_mesh_batch();
+        batch.indices[2] = 12;
+
+        let result = batch.validate();
+
+        assert!(matches!(
+            result,
+            Err(OverlayMeshValidationError::InvalidIndex {
+                index_position: 2,
+                index_value: 12,
+                vertex_count: 3
+            })
+        ));
+    }
+
+    #[test]
+    fn overlay_mesh_batch_rejects_unknown_vertex_source_primitive() {
+        let mut batch = sample_overlay_mesh_batch();
+        batch.vertices[1].source_primitive_id = "guide.missing".to_string();
+
+        let result = batch.validate();
+
+        assert!(matches!(
+            result,
+            Err(OverlayMeshValidationError::UnknownVertexSourcePrimitiveId {
+                vertex_index: 1,
+                source_primitive_id
+            }) if source_primitive_id == "guide.missing"
+        ));
+    }
+
+    #[test]
+    fn overlay_mesh_batch_rejects_invalid_vertex_and_source_metadata() {
+        let mut invalid_color = sample_overlay_mesh_batch();
+        invalid_color.vertices[0].color[3] = 1.5;
+        assert!(matches!(
+            invalid_color.validate(),
+            Err(OverlayMeshValidationError::InvalidVertexColor { vertex_index: 0 })
+        ));
+
+        let mut invalid_bounds = sample_overlay_mesh_batch();
+        invalid_bounds.source_primitives[0].bounds.min = [2.0, 0.0];
+        invalid_bounds.source_primitives[0].bounds.max = [1.0, 1.0];
+        assert!(matches!(
+            invalid_bounds.validate(),
+            Err(OverlayMeshValidationError::InvalidSourcePrimitiveBounds { id })
+                if id == "guide.arrow"
+        ));
+    }
+
+    #[test]
     fn overlay_primitives_convert_to_sprite_instances() {
         let batch = OverlayPrimitiveBatch {
             id: "test.overlay".to_string(),
@@ -5424,6 +5769,55 @@ mod tests {
             color: [1.0, 0.8, 0.2, 0.9],
             layer,
             depth,
+        }
+    }
+
+    fn sample_overlay_mesh_batch() -> OverlayMeshBatch {
+        OverlayMeshBatch {
+            id: "test.overlay-mesh".to_string(),
+            vertices: vec![
+                OverlayMeshVertex {
+                    position: [0.0, 0.0],
+                    color: [0.2, 0.7, 1.0, 0.9],
+                    layer: 42,
+                    depth: 0.25,
+                    source_order: 7,
+                    source_primitive_id: "guide.arrow".to_string(),
+                    antialias_fringe: Some(OverlayMeshAntialiasFringe {
+                        distance: 0.05,
+                        coverage: 0.5,
+                    }),
+                },
+                OverlayMeshVertex {
+                    position: [1.0, 0.0],
+                    color: [0.2, 0.7, 1.0, 0.9],
+                    layer: 42,
+                    depth: 0.25,
+                    source_order: 7,
+                    source_primitive_id: "guide.arrow".to_string(),
+                    antialias_fringe: None,
+                },
+                OverlayMeshVertex {
+                    position: [0.5, 1.0],
+                    color: [0.2, 0.7, 1.0, 0.9],
+                    layer: 42,
+                    depth: 0.25,
+                    source_order: 7,
+                    source_primitive_id: "guide.arrow".to_string(),
+                    antialias_fringe: None,
+                },
+            ],
+            indices: vec![0, 1, 2],
+            source_primitives: vec![OverlayMeshSourcePrimitive {
+                id: "guide.arrow".to_string(),
+                bounds: OverlayMeshBounds {
+                    min: [0.0, 0.0],
+                    max: [1.0, 1.0],
+                },
+                layer: 42,
+                depth: 0.25,
+                source_order: 7,
+            }],
         }
     }
 
