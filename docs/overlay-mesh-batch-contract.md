@@ -49,6 +49,7 @@ through the sprite overlay atlas.
 
 ## Follow-Up
 
-The next slice is CPU tessellation for vector overlay strokes (#286). That work
-should produce deterministic `OverlayMeshBatch` output for polylines, caps,
-joins, arrowheads, and degenerate-path diagnostics.
+The next slice is CPU tessellation for vector overlay strokes (#286), documented
+in [Vector Overlay Stroke Tessellation](./vector-overlay-stroke-tessellation.md).
+That work should produce deterministic `OverlayMeshBatch` output for polylines,
+caps, joins, arrowheads, and degenerate-path diagnostics.

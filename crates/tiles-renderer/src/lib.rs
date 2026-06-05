@@ -227,6 +227,66 @@ pub struct OverlayMeshBounds {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OverlayStrokeTessellationRequest {
+    pub batch_id: String,
+    pub primitive_id: String,
+    pub points: Vec<[f32; 2]>,
+    pub stroke_width: f32,
+    pub color: [f32; 4],
+    pub layer: i32,
+    pub depth: f32,
+    pub source_order: u32,
+    pub cap: OverlayStrokeCap,
+    pub join: OverlayStrokeJoin,
+    pub miter_limit: f32,
+    pub arrowheads: OverlayStrokeArrowheads,
+    pub flattening_tolerance: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OverlayStrokeCap {
+    Butt,
+    Square,
+    Round,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OverlayStrokeJoin {
+    Bevel,
+    Miter,
+    Round,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayStrokeArrowheads {
+    pub start: Option<OverlayArrowhead>,
+    pub end: Option<OverlayArrowhead>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayArrowhead {
+    pub length: f32,
+    pub width: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayFillTessellationRequest {
+    pub batch_id: String,
+    pub primitive_id: String,
+    pub points: Vec<[f32; 2]>,
+    pub color: [f32; 4],
+    pub layer: i32,
+    pub depth: f32,
+    pub source_order: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OverlayPrimitive {
     pub id: String,
     pub shape: OverlayPrimitiveShape,
@@ -581,6 +641,29 @@ pub enum OverlayMeshValidationError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum OverlayTessellationError {
+    EmptyBatchId,
+    EmptyPrimitiveId,
+    NotEnoughPoints { actual: usize, minimum: usize },
+    InvalidPoint { point_index: usize },
+    InvalidStrokeWidth,
+    InvalidColor,
+    InvalidDepth,
+    InvalidMiterLimit,
+    InvalidFlatteningTolerance,
+    InvalidArrowhead { endpoint: OverlayArrowheadEndpoint },
+    DegenerateSegment { segment_index: usize },
+    DegeneratePolygon,
+    InvalidMesh(OverlayMeshValidationError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayArrowheadEndpoint {
+    Start,
+    End,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum OverlayTextValidationError {
     EmptyBatchId,
     EmptyLabelId,
@@ -817,6 +900,60 @@ impl fmt::Display for OverlayMeshValidationError {
 }
 
 impl Error for OverlayMeshValidationError {}
+
+impl fmt::Display for OverlayTessellationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyBatchId => write!(formatter, "overlay tessellation batch id is empty"),
+            Self::EmptyPrimitiveId => {
+                write!(formatter, "overlay tessellation primitive id is empty")
+            }
+            Self::NotEnoughPoints { actual, minimum } => write!(
+                formatter,
+                "overlay tessellation has {actual} points; minimum is {minimum}"
+            ),
+            Self::InvalidPoint { point_index } => {
+                write!(
+                    formatter,
+                    "overlay tessellation point {point_index} is invalid"
+                )
+            }
+            Self::InvalidStrokeWidth => {
+                write!(formatter, "overlay tessellation stroke width is invalid")
+            }
+            Self::InvalidColor => write!(formatter, "overlay tessellation color is invalid"),
+            Self::InvalidDepth => write!(formatter, "overlay tessellation depth is invalid"),
+            Self::InvalidMiterLimit => {
+                write!(formatter, "overlay tessellation miter limit is invalid")
+            }
+            Self::InvalidFlatteningTolerance => write!(
+                formatter,
+                "overlay tessellation flattening tolerance is invalid"
+            ),
+            Self::InvalidArrowhead { endpoint } => {
+                write!(
+                    formatter,
+                    "overlay tessellation {endpoint:?} arrowhead is invalid"
+                )
+            }
+            Self::DegenerateSegment { segment_index } => write!(
+                formatter,
+                "overlay tessellation segment {segment_index} is degenerate"
+            ),
+            Self::DegeneratePolygon => {
+                write!(formatter, "overlay tessellation polygon is degenerate")
+            }
+            Self::InvalidMesh(error) => {
+                write!(
+                    formatter,
+                    "overlay tessellation produced invalid mesh: {error}"
+                )
+            }
+        }
+    }
+}
+
+impl Error for OverlayTessellationError {}
 
 impl fmt::Display for OverlayTextValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2017,6 +2154,524 @@ impl OverlayMeshBounds {
             && self.min[0] <= self.max[0]
             && self.min[1] <= self.max[1]
     }
+}
+
+pub fn tessellate_overlay_polyline_stroke(
+    request: &OverlayStrokeTessellationRequest,
+) -> Result<OverlayMeshBatch, OverlayTessellationError> {
+    request.validate()?;
+
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let half_width = request.stroke_width * 0.5;
+    let last_segment_index = request.points.len() - 2;
+
+    for segment_index in 0..=last_segment_index {
+        let start = request.points[segment_index];
+        let end = request.points[segment_index + 1];
+        let basis = segment_basis(start, end, segment_index)?;
+        let mut quad_start = start;
+        let mut quad_end = end;
+
+        if request.cap == OverlayStrokeCap::Square && segment_index == 0 {
+            quad_start = sub2(quad_start, mul2(basis.direction, half_width));
+        }
+
+        if request.cap == OverlayStrokeCap::Square && segment_index == last_segment_index {
+            quad_end = add2(quad_end, mul2(basis.direction, half_width));
+        }
+
+        add_stroke_segment_quad(
+            &mut vertices,
+            &mut indices,
+            quad_start,
+            quad_end,
+            mul2(basis.normal, half_width),
+            request,
+        );
+    }
+
+    if request.cap == OverlayStrokeCap::Round {
+        add_disc_mesh(
+            &mut vertices,
+            &mut indices,
+            request.points[0],
+            half_width,
+            8,
+            request,
+        );
+        add_disc_mesh(
+            &mut vertices,
+            &mut indices,
+            *request
+                .points
+                .last()
+                .expect("validated stroke has at least two points"),
+            half_width,
+            8,
+            request,
+        );
+    }
+
+    for point in request
+        .points
+        .iter()
+        .copied()
+        .skip(1)
+        .take(request.points.len() - 2)
+    {
+        add_join_mesh(
+            &mut vertices,
+            &mut indices,
+            point,
+            half_width,
+            request.join,
+            request,
+        );
+    }
+
+    if let Some(arrowhead) = request.arrowheads.start {
+        let basis = segment_basis(request.points[0], request.points[1], 0)?;
+        add_arrowhead_mesh(
+            &mut vertices,
+            &mut indices,
+            request.points[0],
+            basis.direction,
+            basis.normal,
+            arrowhead,
+            true,
+            request,
+        );
+    }
+
+    if let Some(arrowhead) = request.arrowheads.end {
+        let basis = segment_basis(
+            request.points[last_segment_index],
+            request.points[last_segment_index + 1],
+            last_segment_index,
+        )?;
+        add_arrowhead_mesh(
+            &mut vertices,
+            &mut indices,
+            request.points[last_segment_index + 1],
+            basis.direction,
+            basis.normal,
+            arrowhead,
+            false,
+            request,
+        );
+    }
+
+    overlay_mesh_from_parts(
+        request.batch_id.clone(),
+        request.primitive_id.clone(),
+        vertices,
+        indices,
+        request.layer,
+        request.depth,
+        request.source_order,
+    )
+}
+
+pub fn tessellate_overlay_convex_polygon_fill(
+    request: &OverlayFillTessellationRequest,
+) -> Result<OverlayMeshBatch, OverlayTessellationError> {
+    request.validate()?;
+
+    if polygon_signed_area(&request.points).abs() <= f32::EPSILON {
+        return Err(OverlayTessellationError::DegeneratePolygon);
+    }
+
+    let mut vertices = Vec::with_capacity(request.points.len());
+    let mut indices = Vec::with_capacity((request.points.len() - 2) * 3);
+
+    for point in &request.points {
+        vertices.push(OverlayMeshVertex {
+            position: *point,
+            color: request.color,
+            layer: request.layer,
+            depth: request.depth,
+            source_order: request.source_order,
+            source_primitive_id: request.primitive_id.clone(),
+            antialias_fringe: None,
+        });
+    }
+
+    for index in 1..request.points.len() - 1 {
+        indices.extend_from_slice(&[0, index as u32, (index + 1) as u32]);
+    }
+
+    overlay_mesh_from_parts(
+        request.batch_id.clone(),
+        request.primitive_id.clone(),
+        vertices,
+        indices,
+        request.layer,
+        request.depth,
+        request.source_order,
+    )
+}
+
+impl OverlayStrokeTessellationRequest {
+    fn validate(&self) -> Result<(), OverlayTessellationError> {
+        validate_tessellation_ids(&self.batch_id, &self.primitive_id)?;
+        validate_tessellation_points(&self.points, 2)?;
+        validate_tessellation_color(self.color)?;
+
+        if !self.stroke_width.is_finite() || self.stroke_width <= 0.0 {
+            return Err(OverlayTessellationError::InvalidStrokeWidth);
+        }
+
+        if !self.depth.is_finite() {
+            return Err(OverlayTessellationError::InvalidDepth);
+        }
+
+        if !self.miter_limit.is_finite() || self.miter_limit < 1.0 {
+            return Err(OverlayTessellationError::InvalidMiterLimit);
+        }
+
+        if !self.flattening_tolerance.is_finite() || self.flattening_tolerance <= 0.0 {
+            return Err(OverlayTessellationError::InvalidFlatteningTolerance);
+        }
+
+        validate_arrowhead(self.arrowheads.start, OverlayArrowheadEndpoint::Start)?;
+        validate_arrowhead(self.arrowheads.end, OverlayArrowheadEndpoint::End)?;
+
+        for segment_index in 0..self.points.len() - 1 {
+            segment_basis(
+                self.points[segment_index],
+                self.points[segment_index + 1],
+                segment_index,
+            )?;
+        }
+
+        Ok(())
+    }
+}
+
+impl OverlayFillTessellationRequest {
+    fn validate(&self) -> Result<(), OverlayTessellationError> {
+        validate_tessellation_ids(&self.batch_id, &self.primitive_id)?;
+        validate_tessellation_points(&self.points, 3)?;
+        validate_tessellation_color(self.color)?;
+
+        if !self.depth.is_finite() {
+            return Err(OverlayTessellationError::InvalidDepth);
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OverlaySegmentBasis {
+    direction: [f32; 2],
+    normal: [f32; 2],
+}
+
+fn segment_basis(
+    start: [f32; 2],
+    end: [f32; 2],
+    segment_index: usize,
+) -> Result<OverlaySegmentBasis, OverlayTessellationError> {
+    let delta = sub2(end, start);
+    let length = (delta[0] * delta[0] + delta[1] * delta[1]).sqrt();
+
+    if !length.is_finite() || length <= f32::EPSILON {
+        return Err(OverlayTessellationError::DegenerateSegment { segment_index });
+    }
+
+    let direction = [delta[0] / length, delta[1] / length];
+
+    Ok(OverlaySegmentBasis {
+        direction,
+        normal: [-direction[1], direction[0]],
+    })
+}
+
+fn add_stroke_segment_quad(
+    vertices: &mut Vec<OverlayMeshVertex>,
+    indices: &mut Vec<u32>,
+    start: [f32; 2],
+    end: [f32; 2],
+    normal: [f32; 2],
+    request: &OverlayStrokeTessellationRequest,
+) {
+    let base = vertices.len() as u32;
+    for position in [
+        add2(start, normal),
+        add2(end, normal),
+        sub2(end, normal),
+        sub2(start, normal),
+    ] {
+        vertices.push(stroke_vertex(position, request, None));
+    }
+
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+fn add_join_mesh(
+    vertices: &mut Vec<OverlayMeshVertex>,
+    indices: &mut Vec<u32>,
+    center: [f32; 2],
+    radius: f32,
+    join: OverlayStrokeJoin,
+    request: &OverlayStrokeTessellationRequest,
+) {
+    match join {
+        OverlayStrokeJoin::Bevel => {
+            add_fan_mesh(
+                vertices,
+                indices,
+                center,
+                &[
+                    [center[0], center[1] + radius],
+                    [center[0] + radius, center[1]],
+                    [center[0], center[1] - radius],
+                    [center[0] - radius, center[1]],
+                ],
+                request,
+            );
+        }
+        OverlayStrokeJoin::Miter => {
+            let radius = radius * request.miter_limit.min(2.0);
+            add_fan_mesh(
+                vertices,
+                indices,
+                center,
+                &[
+                    [center[0] - radius, center[1] - radius],
+                    [center[0] + radius, center[1] - radius],
+                    [center[0] + radius, center[1] + radius],
+                    [center[0] - radius, center[1] + radius],
+                ],
+                request,
+            );
+        }
+        OverlayStrokeJoin::Round => {
+            add_disc_mesh(vertices, indices, center, radius, 8, request);
+        }
+    }
+}
+
+fn add_disc_mesh(
+    vertices: &mut Vec<OverlayMeshVertex>,
+    indices: &mut Vec<u32>,
+    center: [f32; 2],
+    radius: f32,
+    segments: usize,
+    request: &OverlayStrokeTessellationRequest,
+) {
+    let mut ring = Vec::with_capacity(segments);
+    for index in 0..segments {
+        let radians = std::f32::consts::TAU * index as f32 / segments as f32;
+        ring.push([
+            center[0] + radians.cos() * radius,
+            center[1] + radians.sin() * radius,
+        ]);
+    }
+    add_fan_mesh(vertices, indices, center, &ring, request);
+}
+
+fn add_fan_mesh(
+    vertices: &mut Vec<OverlayMeshVertex>,
+    indices: &mut Vec<u32>,
+    center: [f32; 2],
+    ring: &[[f32; 2]],
+    request: &OverlayStrokeTessellationRequest,
+) {
+    let center_index = vertices.len() as u32;
+    vertices.push(stroke_vertex(center, request, None));
+
+    for point in ring {
+        vertices.push(stroke_vertex(*point, request, None));
+    }
+
+    for index in 0..ring.len() {
+        let current = center_index + 1 + index as u32;
+        let next = center_index + 1 + ((index + 1) % ring.len()) as u32;
+        indices.extend_from_slice(&[center_index, current, next]);
+    }
+}
+
+fn add_arrowhead_mesh(
+    vertices: &mut Vec<OverlayMeshVertex>,
+    indices: &mut Vec<u32>,
+    tip: [f32; 2],
+    direction: [f32; 2],
+    normal: [f32; 2],
+    arrowhead: OverlayArrowhead,
+    is_start: bool,
+    request: &OverlayStrokeTessellationRequest,
+) {
+    let base_direction = if is_start {
+        direction
+    } else {
+        [-direction[0], -direction[1]]
+    };
+    let base_center = add2(tip, mul2(base_direction, arrowhead.length));
+    let half_width = arrowhead.width * 0.5;
+    let base = vertices.len() as u32;
+
+    for position in [
+        tip,
+        add2(base_center, mul2(normal, half_width)),
+        sub2(base_center, mul2(normal, half_width)),
+    ] {
+        vertices.push(stroke_vertex(position, request, None));
+    }
+
+    indices.extend_from_slice(&[base, base + 1, base + 2]);
+}
+
+fn stroke_vertex(
+    position: [f32; 2],
+    request: &OverlayStrokeTessellationRequest,
+    antialias_fringe: Option<OverlayMeshAntialiasFringe>,
+) -> OverlayMeshVertex {
+    OverlayMeshVertex {
+        position,
+        color: request.color,
+        layer: request.layer,
+        depth: request.depth,
+        source_order: request.source_order,
+        source_primitive_id: request.primitive_id.clone(),
+        antialias_fringe,
+    }
+}
+
+fn overlay_mesh_from_parts(
+    batch_id: String,
+    primitive_id: String,
+    vertices: Vec<OverlayMeshVertex>,
+    indices: Vec<u32>,
+    layer: i32,
+    depth: f32,
+    source_order: u32,
+) -> Result<OverlayMeshBatch, OverlayTessellationError> {
+    let bounds = mesh_bounds_from_vertices(&vertices).unwrap_or(OverlayMeshBounds {
+        min: [0.0, 0.0],
+        max: [0.0, 0.0],
+    });
+    let batch = OverlayMeshBatch {
+        id: batch_id,
+        vertices,
+        indices,
+        source_primitives: vec![OverlayMeshSourcePrimitive {
+            id: primitive_id,
+            bounds,
+            layer,
+            depth,
+            source_order,
+        }],
+    };
+
+    batch
+        .validate()
+        .map_err(OverlayTessellationError::InvalidMesh)?;
+
+    Ok(batch)
+}
+
+fn mesh_bounds_from_vertices(vertices: &[OverlayMeshVertex]) -> Option<OverlayMeshBounds> {
+    let first = vertices.first()?;
+    let mut min = first.position;
+    let mut max = first.position;
+
+    for vertex in vertices.iter().skip(1) {
+        min[0] = min[0].min(vertex.position[0]);
+        min[1] = min[1].min(vertex.position[1]);
+        max[0] = max[0].max(vertex.position[0]);
+        max[1] = max[1].max(vertex.position[1]);
+    }
+
+    Some(OverlayMeshBounds { min, max })
+}
+
+fn validate_tessellation_ids(
+    batch_id: &str,
+    primitive_id: &str,
+) -> Result<(), OverlayTessellationError> {
+    if batch_id.trim().is_empty() {
+        return Err(OverlayTessellationError::EmptyBatchId);
+    }
+
+    if primitive_id.trim().is_empty() {
+        return Err(OverlayTessellationError::EmptyPrimitiveId);
+    }
+
+    Ok(())
+}
+
+fn validate_tessellation_points(
+    points: &[[f32; 2]],
+    minimum: usize,
+) -> Result<(), OverlayTessellationError> {
+    if points.len() < minimum {
+        return Err(OverlayTessellationError::NotEnoughPoints {
+            actual: points.len(),
+            minimum,
+        });
+    }
+
+    for (point_index, point) in points.iter().enumerate() {
+        if point.iter().any(|value| !value.is_finite()) {
+            return Err(OverlayTessellationError::InvalidPoint { point_index });
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_tessellation_color(color: [f32; 4]) -> Result<(), OverlayTessellationError> {
+    if color
+        .iter()
+        .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+    {
+        return Err(OverlayTessellationError::InvalidColor);
+    }
+
+    Ok(())
+}
+
+fn validate_arrowhead(
+    arrowhead: Option<OverlayArrowhead>,
+    endpoint: OverlayArrowheadEndpoint,
+) -> Result<(), OverlayTessellationError> {
+    if arrowhead.is_some_and(|arrowhead| {
+        !arrowhead.length.is_finite()
+            || arrowhead.length <= 0.0
+            || !arrowhead.width.is_finite()
+            || arrowhead.width <= 0.0
+    }) {
+        return Err(OverlayTessellationError::InvalidArrowhead { endpoint });
+    }
+
+    Ok(())
+}
+
+fn polygon_signed_area(points: &[[f32; 2]]) -> f32 {
+    let mut area = 0.0;
+
+    for index in 0..points.len() {
+        let current = points[index];
+        let next = points[(index + 1) % points.len()];
+        area += current[0] * next[1] - next[0] * current[1];
+    }
+
+    area * 0.5
+}
+
+fn add2(left: [f32; 2], right: [f32; 2]) -> [f32; 2] {
+    [left[0] + right[0], left[1] + right[1]]
+}
+
+fn sub2(left: [f32; 2], right: [f32; 2]) -> [f32; 2] {
+    [left[0] - right[0], left[1] - right[1]]
+}
+
+fn mul2(value: [f32; 2], scale: f32) -> [f32; 2] {
+    [value[0] * scale, value[1] * scale]
 }
 
 impl OverlayPrimitiveBatch {
@@ -4914,6 +5569,113 @@ mod tests {
     }
 
     #[test]
+    fn overlay_polyline_stroke_tessellates_square_caps_deterministically() {
+        let request = OverlayStrokeTessellationRequest {
+            points: vec![[0.0, 0.0], [2.0, 0.0]],
+            cap: OverlayStrokeCap::Square,
+            ..sample_stroke_tessellation_request()
+        };
+
+        let mesh = tessellate_overlay_polyline_stroke(&request).expect("stroke should tessellate");
+
+        mesh.validate().expect("mesh should validate");
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.indices, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(mesh.source_primitives[0].bounds.min, [-0.25, -0.25]);
+        assert_eq!(mesh.source_primitives[0].bounds.max, [2.25, 0.25]);
+        assert!(mesh
+            .vertices
+            .iter()
+            .all(|vertex| vertex.source_primitive_id == "stroke.path"));
+    }
+
+    #[test]
+    fn overlay_polyline_stroke_represents_joins_and_arrowheads() {
+        let request = OverlayStrokeTessellationRequest {
+            points: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            join: OverlayStrokeJoin::Bevel,
+            arrowheads: OverlayStrokeArrowheads {
+                start: None,
+                end: Some(OverlayArrowhead {
+                    length: 0.35,
+                    width: 0.5,
+                }),
+            },
+            ..sample_stroke_tessellation_request()
+        };
+
+        let mesh = tessellate_overlay_polyline_stroke(&request).expect("stroke should tessellate");
+
+        assert!(
+            mesh.vertices.len() > 8,
+            "join and arrowhead should add geometry"
+        );
+        assert!(
+            mesh.indices.len() > 12,
+            "join and arrowhead should add triangles"
+        );
+        assert_eq!(mesh.source_primitives[0].id, "stroke.path");
+        assert_eq!(mesh.source_primitives[0].source_order, 3);
+    }
+
+    #[test]
+    fn overlay_polyline_stroke_rejects_degenerate_segments() {
+        let request = OverlayStrokeTessellationRequest {
+            points: vec![[0.0, 0.0], [0.0, 0.0]],
+            ..sample_stroke_tessellation_request()
+        };
+
+        let result = tessellate_overlay_polyline_stroke(&request);
+
+        assert!(matches!(
+            result,
+            Err(OverlayTessellationError::DegenerateSegment { segment_index: 0 })
+        ));
+    }
+
+    #[test]
+    fn overlay_convex_polygon_fill_tessellates_triangle_fan() {
+        let request = OverlayFillTessellationRequest {
+            batch_id: "mesh.fill".to_string(),
+            primitive_id: "fill.panel".to_string(),
+            points: vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]],
+            color: [0.8, 0.2, 0.4, 0.75],
+            layer: 12,
+            depth: 0.4,
+            source_order: 4,
+        };
+
+        let mesh =
+            tessellate_overlay_convex_polygon_fill(&request).expect("fill should tessellate");
+
+        mesh.validate().expect("mesh should validate");
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.indices, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(mesh.source_primitives[0].bounds.min, [0.0, 0.0]);
+        assert_eq!(mesh.source_primitives[0].bounds.max, [2.0, 1.0]);
+    }
+
+    #[test]
+    fn overlay_convex_polygon_fill_rejects_degenerate_polygon() {
+        let request = OverlayFillTessellationRequest {
+            batch_id: "mesh.fill".to_string(),
+            primitive_id: "fill.line".to_string(),
+            points: vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]],
+            color: [0.8, 0.2, 0.4, 0.75],
+            layer: 12,
+            depth: 0.4,
+            source_order: 4,
+        };
+
+        let result = tessellate_overlay_convex_polygon_fill(&request);
+
+        assert!(matches!(
+            result,
+            Err(OverlayTessellationError::DegeneratePolygon)
+        ));
+    }
+
+    #[test]
     fn overlay_primitives_convert_to_sprite_instances() {
         let batch = OverlayPrimitiveBatch {
             id: "test.overlay".to_string(),
@@ -5818,6 +6580,27 @@ mod tests {
                 depth: 0.25,
                 source_order: 7,
             }],
+        }
+    }
+
+    fn sample_stroke_tessellation_request() -> OverlayStrokeTessellationRequest {
+        OverlayStrokeTessellationRequest {
+            batch_id: "mesh.stroke".to_string(),
+            primitive_id: "stroke.path".to_string(),
+            points: vec![[0.0, 0.0], [1.0, 0.0]],
+            stroke_width: 0.5,
+            color: [0.2, 0.7, 1.0, 0.9],
+            layer: 42,
+            depth: 0.25,
+            source_order: 3,
+            cap: OverlayStrokeCap::Butt,
+            join: OverlayStrokeJoin::Miter,
+            miter_limit: 2.0,
+            arrowheads: OverlayStrokeArrowheads {
+                start: None,
+                end: None,
+            },
+            flattening_tolerance: 0.05,
         }
     }
 
