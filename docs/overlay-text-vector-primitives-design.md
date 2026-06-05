@@ -147,3 +147,4 @@ may anchor in world space while keeping glyph size in screen pixels.
 - [#105 Prototype Bitmap Font Overlay Labels](https://github.com/TordAreStromsnes/tiles-engine/issues/105)
 - [#106 Prototype Rotated Overlay Line Primitives](https://github.com/TordAreStromsnes/tiles-engine/issues/106)
 - [#217 Prototype SDF Overlay Text Labels](https://github.com/TordAreStromsnes/tiles-engine/issues/217)
+- [#218 Design Localization And Rich Text Boundaries](https://github.com/TordAreStromsnes/tiles-engine/issues/218)
