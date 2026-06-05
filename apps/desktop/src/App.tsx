@@ -171,6 +171,14 @@ type ScenePosition = {
   z: number;
 };
 
+type SceneTransform = {
+  rotationDegrees: number;
+  scale: {
+    x: number;
+    y: number;
+  };
+};
+
 type SceneComponent =
   | { kind: "playerSpawn"; data: { spawnId: string } }
   | {
@@ -219,6 +227,7 @@ type SceneEntity = {
   assetId: string | null;
   mapId: string;
   position: ScenePosition;
+  transform?: SceneTransform;
   facing: FacingDirection;
   tags: string[];
   components: SceneComponent[];
@@ -296,6 +305,7 @@ type TransformGizmoPointerRequest = {
   scene: SceneDocument;
   selectedEntityId: string | null;
   state: TransformGizmoUxState;
+  dragSession: TransformGizmoDragSession | null;
   phase: TransformGizmoPointerPhase;
   pointerScreen: [number, number];
   surfaceSize: [number, number];
@@ -303,12 +313,23 @@ type TransformGizmoPointerRequest = {
   keyboardModifiers: TransformGizmoKeyboardModifiers;
 };
 
+type TransformGizmoDragSession = {
+  entityId: string;
+  handle: TransformGizmoHandle;
+  startPointerScreen: [number, number];
+  startPosition: ScenePosition;
+  startTransform: SceneTransform;
+};
+
 type TransformGizmoPointerResult = {
+  scene: SceneDocument;
   selectedEntityId: string | null;
   state: TransformGizmoUxState;
+  dragSession: TransformGizmoDragSession | null;
   selectionHit: TransformSelectionHitResult;
   worldPosition: [number, number];
   statusMessage: string;
+  transformApplied: boolean;
 };
 
 type MenuKind = "title" | "pause" | "settings" | "custom";
@@ -942,6 +963,11 @@ const fallbackSceneValidation: SceneValidation = {
 
 const sceneComposerTileSize = 48;
 
+const defaultSceneTransform: SceneTransform = {
+  rotationDegrees: 0,
+  scale: { x: 1, y: 1 },
+};
+
 const defaultTransformSnapState: TransformGizmoSnapState = {
   enabled: false,
   gridSize: 1,
@@ -1408,6 +1434,8 @@ export function App() {
   const [transformGizmoState, setTransformGizmoState] = useState<TransformGizmoUxState>(
     fallbackTransformGizmoState(fallbackScene.entities[0].id),
   );
+  const [transformDragSession, setTransformDragSession] =
+    useState<TransformGizmoDragSession | null>(null);
   const [transformGizmoMessage, setTransformGizmoMessage] = useState("Transform gizmo ready.");
   const [sceneValidation, setSceneValidation] = useState<SceneValidation>(fallbackSceneValidation);
   const [saveSlots, setSaveSlots] = useState<SaveSlotList>(fallbackSaveSlots);
@@ -1753,16 +1781,18 @@ export function App() {
     () => scene.entities.find((entity) => entity.id === selectedEntityId) ?? scene.entities[0],
     [scene.entities, selectedEntityId],
   );
+  const selectedEntityTransformId = selectedEntity?.id;
 
   useEffect(() => {
-    if (!selectedEntity) return;
+    if (!selectedEntityTransformId) return;
 
     setTransformGizmoState((currentState) =>
-      currentState.selectionId === selectedEntity.id
+      currentState.selectionId === selectedEntityTransformId
         ? currentState
-        : fallbackTransformGizmoState(selectedEntity.id),
+        : fallbackTransformGizmoState(selectedEntityTransformId),
     );
-  }, [selectedEntity]);
+    setTransformDragSession(null);
+  }, [selectedEntityTransformId]);
 
   const selectedMenu = useMemo(
     () => menuSettings.menus.find((menu) => menu.id === selectedMenuId) ?? menuSettings.menus[0],
@@ -2047,21 +2077,29 @@ export function App() {
         scene,
         selectedEntity.id,
         transformGizmoState,
+        transformDragSession,
       );
 
       if (!isTauri()) {
         const result = applyBrowserTransformPointerEvent(request, selectedEntity);
+        setScene(result.scene);
+        if (result.selectedEntityId) {
+          setSelectedEntityId(result.selectedEntityId);
+        }
         setTransformGizmoState(result.state);
+        setTransformDragSession(result.dragSession);
         setTransformGizmoMessage(result.statusMessage);
         return;
       }
 
       invoke<TransformGizmoPointerResult>("handle_transform_gizmo_pointer_event", { request })
         .then((result) => {
+          setScene(result.scene);
           if (result.selectedEntityId) {
             setSelectedEntityId(result.selectedEntityId);
           }
           setTransformGizmoState(result.state);
+          setTransformDragSession(result.dragSession);
           setTransformGizmoMessage(result.statusMessage);
         })
         .catch((error) => {
@@ -2071,10 +2109,11 @@ export function App() {
             hoveredHandle: null,
             errorMessage: String(error),
           }));
+          setTransformDragSession(null);
           setTransformGizmoMessage(String(error));
         });
     },
-    [scene, selectedEntity, transformGizmoState],
+    [scene, selectedEntity, transformDragSession, transformGizmoState],
   );
 
   const updateMenuSettingsDocument = (changes: Partial<MenuSettingsDocument>) => {
@@ -2778,6 +2817,7 @@ function transformPointerRequestFromEvent(
   scene: SceneDocument,
   selectedEntityId: string,
   state: TransformGizmoUxState,
+  dragSession: TransformGizmoDragSession | null,
 ): TransformGizmoPointerRequest {
   const rect = event.currentTarget.getBoundingClientRect();
   const width = Math.max(rect.width, 1);
@@ -2789,6 +2829,7 @@ function transformPointerRequestFromEvent(
     scene,
     selectedEntityId,
     state,
+    dragSession,
     phase,
     pointerScreen: [localX, height - localY],
     surfaceSize: [width, height],
@@ -2813,11 +2854,8 @@ function axisLockFromPointerEvent(event: PointerEvent<HTMLDivElement>): MoveGizm
 function applyBrowserTransformPointerEvent(
   request: TransformGizmoPointerRequest,
   selectedEntity: SceneEntity,
-): Pick<TransformGizmoPointerResult, "state" | "statusMessage"> {
-  const worldPosition: [number, number] = [
-    request.pointerScreen[0] / sceneComposerTileSize,
-    (request.surfaceSize[1] - request.pointerScreen[1]) / sceneComposerTileSize,
-  ];
+): TransformGizmoPointerResult {
+  const worldPosition = pointerScreenToSceneWorld(request.pointerScreen, request.surfaceSize);
   const handle = browserTransformHandle(worldPosition, selectedEntity);
   const state: TransformGizmoUxState = {
     ...request.state,
@@ -2840,10 +2878,211 @@ function applyBrowserTransformPointerEvent(
     state.hoveredHandle = null;
     state.activeHandle = null;
   }
+  let scene = request.scene;
+  let dragSession = request.dragSession;
+  let transformApplied = false;
+  let statusMessage = transformStatusMessage(state, request.phase);
+
+  if (request.phase === "pointerDown" && state.activeHandle) {
+    dragSession = {
+      entityId: selectedEntity.id,
+      handle: state.activeHandle,
+      startPointerScreen: request.pointerScreen,
+      startPosition: { ...selectedEntity.position },
+      startTransform: cloneSceneTransform(sceneTransformForEntity(selectedEntity)),
+    };
+  } else if ((request.phase === "drag" || request.phase === "pointerUp") && request.dragSession) {
+    const applied = applyBrowserTransformDrag(scene, request.dragSession, request);
+    scene = applied.scene;
+    dragSession = request.phase === "pointerUp" ? null : request.dragSession;
+    statusMessage = applied.statusMessage;
+    transformApplied = true;
+  } else if (request.phase === "cancel" && request.dragSession) {
+    scene = restoreBrowserTransformDrag(scene, request.dragSession);
+    dragSession = null;
+    statusMessage = `Transform drag cancelled; restored ${request.dragSession.entityId}.`;
+    transformApplied = true;
+  }
 
   return {
+    scene,
+    selectedEntityId: selectedEntity.id,
     state,
-    statusMessage: transformStatusMessage(state, request.phase),
+    dragSession,
+    selectionHit: {
+      worldPosition,
+      primaryHit: null,
+      candidates: [],
+    },
+    worldPosition,
+    statusMessage,
+    transformApplied,
+  };
+}
+
+function applyBrowserTransformDrag(
+  scene: SceneDocument,
+  session: TransformGizmoDragSession,
+  request: TransformGizmoPointerRequest,
+): { scene: SceneDocument; statusMessage: string } {
+  let statusMessage = "Applied transform.";
+  const screenDelta: [number, number] = [
+    request.pointerScreen[0] - session.startPointerScreen[0],
+    request.pointerScreen[1] - session.startPointerScreen[1],
+  ];
+  const sceneDelta: [number, number] = [
+    screenDelta[0] / sceneComposerTileSize,
+    -screenDelta[1] / sceneComposerTileSize,
+  ];
+
+  const entities = scene.entities.map((entity) => {
+    if (entity.id !== session.entityId) return entity;
+
+    if (session.handle === "moveFree" || session.handle === "moveX" || session.handle === "moveY") {
+      const axis = moveAxisForTransformHandle(session.handle, request.keyboardModifiers.axisLock);
+      let position: ScenePosition = {
+        ...session.startPosition,
+        x: session.startPosition.x + (axis === "y" ? 0 : sceneDelta[0]),
+        y: session.startPosition.y + (axis === "x" ? 0 : sceneDelta[1]),
+      };
+      if (transformSnapRequested(request)) {
+        position = {
+          ...position,
+          x: snapToStep(position.x, request.snapping.gridSize),
+          y: snapToStep(position.y, request.snapping.gridSize),
+        };
+      }
+      statusMessage = `Applied move to ${entity.name} at (${position.x.toFixed(2)}, ${position.y.toFixed(2)}).`;
+      return { ...entity, position };
+    }
+
+    if (session.handle === "rotate") {
+      const startWorld = pointerScreenToSceneWorld(session.startPointerScreen, request.surfaceSize);
+      const currentWorld = pointerScreenToSceneWorld(request.pointerScreen, request.surfaceSize);
+      const startAngle = Math.atan2(
+        startWorld[1] - session.startPosition.y,
+        startWorld[0] - session.startPosition.x,
+      );
+      const currentAngle = Math.atan2(
+        currentWorld[1] - session.startPosition.y,
+        currentWorld[0] - session.startPosition.x,
+      );
+      let rotationDegrees =
+        session.startTransform.rotationDegrees + ((currentAngle - startAngle) * 180) / Math.PI;
+      if (transformSnapRequested(request)) {
+        rotationDegrees = snapToStep(rotationDegrees, request.snapping.angleDegrees);
+      }
+      const transform = {
+        ...session.startTransform,
+        rotationDegrees,
+      };
+      statusMessage = `Applied rotation to ${entity.name} at ${rotationDegrees.toFixed(1)} deg.`;
+      return { ...entity, transform };
+    }
+
+    const scale = scaleForBrowserTransformDrag(session, sceneDelta, request);
+    const transform = {
+      ...session.startTransform,
+      scale,
+    };
+    statusMessage = `Applied scale to ${entity.name} at ${scale.x.toFixed(2)} x ${scale.y.toFixed(2)}.`;
+    return { ...entity, transform };
+  });
+
+  return {
+    scene: { ...scene, entities },
+    statusMessage,
+  };
+}
+
+function restoreBrowserTransformDrag(
+  scene: SceneDocument,
+  session: TransformGizmoDragSession,
+): SceneDocument {
+  return {
+    ...scene,
+    entities: scene.entities.map((entity) =>
+      entity.id === session.entityId
+        ? {
+            ...entity,
+            position: { ...session.startPosition },
+            transform: cloneSceneTransform(session.startTransform),
+          }
+        : entity,
+    ),
+  };
+}
+
+function moveAxisForTransformHandle(
+  handle: TransformGizmoHandle,
+  axisLock: MoveGizmoAxis | null,
+): MoveGizmoAxis {
+  if (handle === "moveX") return "x";
+  if (handle === "moveY") return "y";
+  return axisLock ?? "free";
+}
+
+function scaleForBrowserTransformDrag(
+  session: TransformGizmoDragSession,
+  sceneDelta: [number, number],
+  request: TransformGizmoPointerRequest,
+) {
+  const widthDelta =
+    session.handle === "scaleNorthEast" || session.handle === "scaleSouthEast"
+      ? sceneDelta[0] * 2
+      : -sceneDelta[0] * 2;
+  const heightDelta =
+    session.handle === "scaleNorthEast" || session.handle === "scaleNorthWest"
+      ? sceneDelta[1] * 2
+      : -sceneDelta[1] * 2;
+  let scale = {
+    x: Math.max(0.05, session.startTransform.scale.x + widthDelta),
+    y: Math.max(0.05, session.startTransform.scale.y + heightDelta),
+  };
+
+  if (request.keyboardModifiers.axisLock === "x") {
+    scale.y = session.startTransform.scale.y;
+  } else if (request.keyboardModifiers.axisLock === "y") {
+    scale.x = session.startTransform.scale.x;
+  }
+
+  if (transformSnapRequested(request)) {
+    scale = {
+      x: Math.max(0.05, snapToStep(scale.x, request.snapping.gridSize)),
+      y: Math.max(0.05, snapToStep(scale.y, request.snapping.gridSize)),
+    };
+  }
+
+  return scale;
+}
+
+function pointerScreenToSceneWorld(
+  pointerScreen: [number, number],
+  surfaceSize: [number, number],
+): [number, number] {
+  return [
+    pointerScreen[0] / sceneComposerTileSize,
+    (surfaceSize[1] - pointerScreen[1]) / sceneComposerTileSize,
+  ];
+}
+
+function transformSnapRequested(request: TransformGizmoPointerRequest) {
+  return request.snapping.enabled || request.keyboardModifiers.snap;
+}
+
+function snapToStep(value: number, step: number) {
+  if (!Number.isFinite(step) || step <= 0) return value;
+  return Math.round(value / step) * step;
+}
+
+function sceneTransformForEntity(entity: SceneEntity): SceneTransform {
+  return entity.transform ?? defaultSceneTransform;
+}
+
+function cloneSceneTransform(transform: SceneTransform): SceneTransform {
+  return {
+    rotationDegrees: transform.rotationDegrees,
+    scale: { ...transform.scale },
   };
 }
 
@@ -2851,6 +3090,9 @@ function browserTransformHandle(
   worldPosition: [number, number],
   entity: SceneEntity,
 ): TransformGizmoHandle | null {
+  const transform = sceneTransformForEntity(entity);
+  const halfWidth = transform.scale.x * 0.5;
+  const halfHeight = transform.scale.y * 0.5;
   const dx = worldPosition[0] - entity.position.x;
   const dy = worldPosition[1] - entity.position.y;
   const distanceSquared = dx * dx + dy * dy;
@@ -2858,17 +3100,17 @@ function browserTransformHandle(
   if (distanceSquared <= 0.35 * 0.35) return "moveFree";
   if (Math.abs(dy) <= 0.22 && dx >= 0.35 && dx <= 1.22) return "moveX";
   if (Math.abs(dx) <= 0.22 && dy >= 0.35 && dy <= 1.22) return "moveY";
-  if (Math.abs(dx) <= 0.28 && Math.abs(dy - 1.22) <= 0.28) return "rotate";
-  if (Math.abs(dx + 0.5) <= 0.28 && Math.abs(dy - 0.5) <= 0.28) {
+  if (Math.abs(dx) <= 0.28 && Math.abs(dy - (halfHeight + 0.72)) <= 0.28) return "rotate";
+  if (Math.abs(dx + halfWidth) <= 0.28 && Math.abs(dy - halfHeight) <= 0.28) {
     return "scaleNorthWest";
   }
-  if (Math.abs(dx - 0.5) <= 0.28 && Math.abs(dy - 0.5) <= 0.28) {
+  if (Math.abs(dx - halfWidth) <= 0.28 && Math.abs(dy - halfHeight) <= 0.28) {
     return "scaleNorthEast";
   }
-  if (Math.abs(dx - 0.5) <= 0.28 && Math.abs(dy + 0.5) <= 0.28) {
+  if (Math.abs(dx - halfWidth) <= 0.28 && Math.abs(dy + halfHeight) <= 0.28) {
     return "scaleSouthEast";
   }
-  if (Math.abs(dx + 0.5) <= 0.28 && Math.abs(dy + 0.5) <= 0.28) {
+  if (Math.abs(dx + halfWidth) <= 0.28 && Math.abs(dy + halfHeight) <= 0.28) {
     return "scaleSouthWest";
   }
 
@@ -3180,19 +3422,21 @@ function TransformGizmoOverlay({ entity, state }: TransformGizmoOverlayProps) {
 }
 
 function transformHandlePoints(entity: SceneEntity) {
+  const transform = sceneTransformForEntity(entity);
   const x = entity.position.x * sceneComposerTileSize;
   const y = entity.position.y * sceneComposerTileSize;
-  const half = sceneComposerTileSize * 0.5;
+  const halfWidth = sceneComposerTileSize * transform.scale.x * 0.5;
+  const halfHeight = sceneComposerTileSize * transform.scale.y * 0.5;
 
   return [
     { id: "moveFree" as const, x, y },
     { id: "moveX" as const, x: x + sceneComposerTileSize, y },
     { id: "moveY" as const, x, y: y + sceneComposerTileSize },
-    { id: "scaleNorthWest" as const, x: x - half, y: y + half },
-    { id: "scaleNorthEast" as const, x: x + half, y: y + half },
-    { id: "scaleSouthEast" as const, x: x + half, y: y - half },
-    { id: "scaleSouthWest" as const, x: x - half, y: y - half },
-    { id: "rotate" as const, x, y: y + sceneComposerTileSize * 1.22 },
+    { id: "scaleNorthWest" as const, x: x - halfWidth, y: y + halfHeight },
+    { id: "scaleNorthEast" as const, x: x + halfWidth, y: y + halfHeight },
+    { id: "scaleSouthEast" as const, x: x + halfWidth, y: y - halfHeight },
+    { id: "scaleSouthWest" as const, x: x - halfWidth, y: y - halfHeight },
+    { id: "rotate" as const, x, y: y + halfHeight + sceneComposerTileSize * 0.72 },
   ];
 }
 
@@ -5472,6 +5716,17 @@ function SceneComposerInspector({
   onUpdateEntity,
   onUpdatePosition,
 }: SceneComposerInspectorProps) {
+  const transform = sceneTransformForEntity(entity);
+  const updateTransform = (changes: Partial<SceneTransform>) => {
+    onUpdateEntity({
+      transform: {
+        ...transform,
+        ...changes,
+        scale: changes.scale ?? transform.scale,
+      },
+    });
+  };
+
   return (
     <div className="scene-inspector">
       <div className={validation.valid ? "validation validation-valid" : "validation validation-error"}>
@@ -5560,6 +5815,50 @@ function SceneComposerInspector({
             type="number"
             value={entity.position.z}
             onChange={(event) => updateFromNumber(event.target.value, (value) => onUpdatePosition("z", value))}
+          />
+        </label>
+      </div>
+
+      <div className="field-grid">
+        <label className="field">
+          <span>Rotation</span>
+          <input
+            step="15"
+            type="number"
+            value={transform.rotationDegrees}
+            onChange={(event) =>
+              updateFromNumber(event.target.value, (value) =>
+                updateTransform({ rotationDegrees: value }),
+              )
+            }
+          />
+        </label>
+        <label className="field">
+          <span>Scale X</span>
+          <input
+            min="0.05"
+            step="0.25"
+            type="number"
+            value={transform.scale.x}
+            onChange={(event) =>
+              updateFromNumber(event.target.value, (value) =>
+                updateTransform({ scale: { ...transform.scale, x: Math.max(0.05, value) } }),
+              )
+            }
+          />
+        </label>
+        <label className="field">
+          <span>Scale Y</span>
+          <input
+            min="0.05"
+            step="0.25"
+            type="number"
+            value={transform.scale.y}
+            onChange={(event) =>
+              updateFromNumber(event.target.value, (value) =>
+                updateTransform({ scale: { ...transform.scale, y: Math.max(0.05, value) } }),
+              )
+            }
           />
         </label>
       </div>

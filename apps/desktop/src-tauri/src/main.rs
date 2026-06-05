@@ -16,24 +16,26 @@ use tiles_core::{
     AssetFileRole, AssetKind, AssetLicenseMetadata, AssetLicenseStatus, AssetProvenance,
     AssetRegistry, AssetRegistryEntry, AutoTileBrushStroke, AutoTilePaintResult,
     GeneratedStarterAssetFile, MenuSettingsDocument, PlaytestSnapshotDiagnostic,
-    PlaytestSnapshotValidationReport, ProjectHistoryActionKind, ProjectHistoryAppendRequest,
-    ProjectHistoryArtifactWrite, ProjectHistoryAuthor, ProjectHistoryAuthorKind,
-    ProjectHistoryChangedFile, ProjectHistoryEntry, ProjectHistoryEntryStorage,
-    ProjectHistoryEntryStorageKind, ProjectHistoryFileChangeKind, ProjectHistoryFileContentKind,
-    ProjectHistoryFileStorageStrategy, ProjectHistoryRetentionPolicy, ProjectHistoryStorageAdapter,
-    ProjectHistoryStorageStatus, ProjectTemplateCreationRequest, ProjectTemplateMetadata,
-    RuntimeSafetyBudgetUsage, RuntimeSavePlatform, RuntimeSaveSnapshot, RuntimeSaveStorageAdapter,
-    SceneDocument, SceneEntity, SelectionHitTestInput, SelectionHitTestResult, SelectionItem,
-    SelectionState, SelectionTarget, SpriteImageMetadata, SpriteRegistryFrame,
+    PlaytestSnapshotValidationReport, Point2, ProjectHistoryActionKind,
+    ProjectHistoryAppendRequest, ProjectHistoryArtifactWrite, ProjectHistoryAuthor,
+    ProjectHistoryAuthorKind, ProjectHistoryChangedFile, ProjectHistoryEntry,
+    ProjectHistoryEntryStorage, ProjectHistoryEntryStorageKind, ProjectHistoryFileChangeKind,
+    ProjectHistoryFileContentKind, ProjectHistoryFileStorageStrategy,
+    ProjectHistoryRetentionPolicy, ProjectHistoryStorageAdapter, ProjectHistoryStorageStatus,
+    ProjectTemplateCreationRequest, ProjectTemplateMetadata, RuntimeSafetyBudgetUsage,
+    RuntimeSavePlatform, RuntimeSaveSnapshot, RuntimeSaveStorageAdapter, SceneDocument,
+    SceneEntity, ScenePosition, SceneTransform, SelectionHitTestInput, SelectionHitTestResult,
+    SelectionItem, SelectionState, SelectionTarget, SpriteImageMetadata, SpriteRegistryFrame,
     SpriteRegistrySource, SpriteRegistrySourceType, TerrainAutoTileRuleCatalog, TileMap,
     TilesProject, VariableValue, WorldBounds, PROJECT_FORMAT_VERSION,
     SELECTION_STATE_SCHEMA_VERSION,
 };
 use tiles_core::{PixelRect, ASSETS_DIR, ASSET_REGISTRY_FILE, MANIFEST_FILE};
 use tiles_renderer::{
-    default_preview_scene, preview_snapshot, Camera2d, MoveGizmo, MoveGizmoAxis, PreviewLight,
-    PreviewLightFalloff, PreviewLightKind, PreviewLightOccluder, PreviewLightOccluderShape,
-    PreviewLightProbe, PreviewLighting, PreviewSnapshot, RotateScaleGizmo, TransformGizmoHandle,
+    default_preview_scene, preview_snapshot, Camera2d, MoveGizmo, MoveGizmoAxis, MoveGizmoDrag,
+    PreviewLight, PreviewLightFalloff, PreviewLightKind, PreviewLightOccluder,
+    PreviewLightOccluderShape, PreviewLightProbe, PreviewLighting, PreviewSnapshot,
+    RotateGizmoDrag, RotateScaleGizmo, ScaleGizmoDrag, ScaleGizmoHandle, TransformGizmoHandle,
     TransformGizmoKeyboardModifiers, TransformGizmoPointerPhase, TransformGizmoSnapState,
     TransformGizmoUxState,
 };
@@ -93,6 +95,7 @@ struct TransformGizmoPointerRequest {
     scene: SceneDocument,
     selected_entity_id: Option<String>,
     state: Option<TransformGizmoUxState>,
+    drag_session: Option<TransformGizmoDragSession>,
     phase: TransformGizmoPointerPhase,
     pointer_screen: [f32; 2],
     surface_size: [f32; 2],
@@ -100,14 +103,27 @@ struct TransformGizmoPointerRequest {
     keyboard_modifiers: TransformGizmoKeyboardModifiers,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransformGizmoDragSession {
+    entity_id: String,
+    handle: TransformGizmoHandle,
+    start_pointer_screen: [f32; 2],
+    start_position: ScenePosition,
+    start_transform: SceneTransform,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TransformGizmoPointerResult {
+    scene: SceneDocument,
     selected_entity_id: Option<String>,
     state: TransformGizmoUxState,
+    drag_session: Option<TransformGizmoDragSession>,
     selection_hit: SelectionHitTestResult,
     world_position: [f32; 2],
     status_message: String,
+    transform_applied: bool,
 }
 
 #[tauri::command]
@@ -120,6 +136,7 @@ fn handle_transform_gizmo_pointer_event(
         .map_err(|error| error.to_string())?;
 
     let camera = scene_composer_camera(request.surface_size);
+    let mut scene = request.scene.clone();
     let selection_state =
         selection_state_from_scene(&request.scene, request.selected_entity_id.as_deref());
     let selection_hit = hit_test_selection(
@@ -148,6 +165,7 @@ fn handle_transform_gizmo_pointer_event(
     let selection_id = selected_entity.id.clone();
     let base_state = request
         .state
+        .clone()
         .filter(|state| state.selection_id == selection_id)
         .unwrap_or_else(|| TransformGizmoUxState::idle(selection_id.clone()));
     let (move_gizmo, rotate_scale_gizmo) = transform_gizmos_for_entity(selected_entity);
@@ -165,13 +183,58 @@ fn handle_transform_gizmo_pointer_event(
             },
         )
         .map_err(|error| error.to_string())?;
+    let mut drag_session = request.drag_session.clone();
+    let mut status_message = update.status_message;
+    let mut transform_applied = false;
+
+    match request.phase {
+        TransformGizmoPointerPhase::PointerDown => {
+            drag_session = update
+                .state
+                .active_handle
+                .map(|handle| TransformGizmoDragSession {
+                    entity_id: selected_entity.id.clone(),
+                    handle,
+                    start_pointer_screen: request.pointer_screen,
+                    start_position: selected_entity.position,
+                    start_transform: selected_entity.transform,
+                });
+        }
+        TransformGizmoPointerPhase::Drag | TransformGizmoPointerPhase::PointerUp => {
+            if let Some(session) = request.drag_session.as_ref() {
+                let edit = apply_transform_gizmo_drag(&mut scene, session, &camera, &request)?;
+                transform_applied = true;
+                status_message = edit.status_message;
+                drag_session = if request.phase == TransformGizmoPointerPhase::PointerUp {
+                    None
+                } else {
+                    Some(session.clone())
+                };
+            }
+        }
+        TransformGizmoPointerPhase::Cancel => {
+            if let Some(session) = request.drag_session.as_ref() {
+                restore_transform_gizmo_drag(&mut scene, session)?;
+                transform_applied = true;
+                status_message =
+                    format!("Transform drag cancelled; restored {}.", session.entity_id);
+            }
+            drag_session = None;
+        }
+        TransformGizmoPointerPhase::Hover => {}
+    }
+
+    scene.validate().map_err(|error| error.to_string())?;
 
     Ok(TransformGizmoPointerResult {
+        scene,
         selected_entity_id: Some(selected_entity.id.clone()),
         state: update.state,
+        drag_session,
         selection_hit,
         world_position: update.hit.world_position,
-        status_message: update.status_message,
+        status_message,
+        transform_applied,
     })
 }
 
@@ -190,6 +253,215 @@ fn selected_entity_id_after_pointer_phase(
             SelectionTarget::SceneEntity { entity_id, .. } => Some(entity_id.clone()),
             _ => None,
         })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TransformGizmoEdit {
+    status_message: String,
+}
+
+fn apply_transform_gizmo_drag(
+    scene: &mut SceneDocument,
+    session: &TransformGizmoDragSession,
+    camera: &Camera2d,
+    request: &TransformGizmoPointerRequest,
+) -> Result<TransformGizmoEdit, String> {
+    let screen_delta = [
+        request.pointer_screen[0] - session.start_pointer_screen[0],
+        request.pointer_screen[1] - session.start_pointer_screen[1],
+    ];
+    let entity = scene
+        .entities
+        .iter_mut()
+        .find(|entity| entity.id == session.entity_id)
+        .ok_or_else(|| {
+            format!(
+                "transform drag target `{}` was not found",
+                session.entity_id
+            )
+        })?;
+
+    match session.handle {
+        TransformGizmoHandle::MoveFree
+        | TransformGizmoHandle::MoveX
+        | TransformGizmoHandle::MoveY => {
+            let axis = move_axis_for_transform_handle(
+                session.handle,
+                request.keyboard_modifiers.axis_lock,
+            );
+            let start_gizmo = MoveGizmo {
+                id: format!("gizmo.{}", session.entity_id),
+                selection_id: session.entity_id.clone(),
+                position: [session.start_position.x, session.start_position.y],
+                axis_length: 1.0,
+                handle_size: 0.28,
+            };
+            let moved = start_gizmo
+                .moved_position(
+                    camera,
+                    MoveGizmoDrag {
+                        screen_delta,
+                        surface_size: request.surface_size,
+                        axis,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            let mut position = session.start_position;
+            position.x = moved[0];
+            position.y = moved[1];
+            if transform_snap_requested(request.snapping, request.keyboard_modifiers) {
+                position.x = snap_to_step(position.x, request.snapping.grid_size);
+                position.y = snap_to_step(position.y, request.snapping.grid_size);
+            }
+            entity.position = position;
+
+            Ok(TransformGizmoEdit {
+                status_message: format!(
+                    "Applied move to {} at ({:.2}, {:.2}).",
+                    entity.name, entity.position.x, entity.position.y
+                ),
+            })
+        }
+        TransformGizmoHandle::Rotate => {
+            let start_gizmo = rotate_scale_gizmo_for_drag_session(session);
+            let delta_radians = start_gizmo
+                .rotation_delta_radians(
+                    camera,
+                    RotateGizmoDrag {
+                        start_screen: session.start_pointer_screen,
+                        current_screen: request.pointer_screen,
+                        surface_size: request.surface_size,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            let mut rotation_degrees =
+                session.start_transform.rotation_degrees + delta_radians.to_degrees();
+            if transform_snap_requested(request.snapping, request.keyboard_modifiers) {
+                rotation_degrees = snap_to_step(rotation_degrees, request.snapping.angle_degrees);
+            }
+            entity.transform.rotation_degrees = rotation_degrees;
+
+            Ok(TransformGizmoEdit {
+                status_message: format!(
+                    "Applied rotation to {} at {:.1} deg.",
+                    entity.name, entity.transform.rotation_degrees
+                ),
+            })
+        }
+        TransformGizmoHandle::ScaleNorthWest
+        | TransformGizmoHandle::ScaleNorthEast
+        | TransformGizmoHandle::ScaleSouthEast
+        | TransformGizmoHandle::ScaleSouthWest => {
+            let start_gizmo = rotate_scale_gizmo_for_drag_session(session);
+            let scaled_size = start_gizmo
+                .scaled_size(
+                    camera,
+                    ScaleGizmoDrag {
+                        screen_delta,
+                        surface_size: request.surface_size,
+                        handle: scale_handle_for_transform_handle(session.handle)
+                            .ok_or_else(|| "transform handle is not a scale handle".to_string())?,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            let mut scale = Point2 {
+                x: scaled_size[0],
+                y: scaled_size[1],
+            };
+            match request.keyboard_modifiers.axis_lock {
+                Some(MoveGizmoAxis::X) => scale.y = session.start_transform.scale.y,
+                Some(MoveGizmoAxis::Y) => scale.x = session.start_transform.scale.x,
+                Some(MoveGizmoAxis::Free) | None => {}
+            }
+            if transform_snap_requested(request.snapping, request.keyboard_modifiers) {
+                scale.x = snap_to_step(scale.x, request.snapping.grid_size);
+                scale.y = snap_to_step(scale.y, request.snapping.grid_size);
+            }
+            entity.transform.scale = Point2 {
+                x: scale.x.max(0.05),
+                y: scale.y.max(0.05),
+            };
+
+            Ok(TransformGizmoEdit {
+                status_message: format!(
+                    "Applied scale to {} at {:.2} x {:.2}.",
+                    entity.name, entity.transform.scale.x, entity.transform.scale.y
+                ),
+            })
+        }
+    }
+}
+
+fn restore_transform_gizmo_drag(
+    scene: &mut SceneDocument,
+    session: &TransformGizmoDragSession,
+) -> Result<(), String> {
+    let entity = scene
+        .entities
+        .iter_mut()
+        .find(|entity| entity.id == session.entity_id)
+        .ok_or_else(|| {
+            format!(
+                "transform drag target `{}` was not found",
+                session.entity_id
+            )
+        })?;
+
+    entity.position = session.start_position;
+    entity.transform = session.start_transform;
+
+    Ok(())
+}
+
+fn move_axis_for_transform_handle(
+    handle: TransformGizmoHandle,
+    axis_lock: Option<MoveGizmoAxis>,
+) -> MoveGizmoAxis {
+    match handle {
+        TransformGizmoHandle::MoveX => MoveGizmoAxis::X,
+        TransformGizmoHandle::MoveY => MoveGizmoAxis::Y,
+        TransformGizmoHandle::MoveFree => axis_lock.unwrap_or(MoveGizmoAxis::Free),
+        _ => MoveGizmoAxis::Free,
+    }
+}
+
+fn rotate_scale_gizmo_for_drag_session(session: &TransformGizmoDragSession) -> RotateScaleGizmo {
+    RotateScaleGizmo {
+        id: format!("gizmo.{}", session.entity_id),
+        selection_id: session.entity_id.clone(),
+        center: [session.start_position.x, session.start_position.y],
+        size: [
+            session.start_transform.scale.x.max(0.05),
+            session.start_transform.scale.y.max(0.05),
+        ],
+        handle_size: 0.28,
+        rotation_handle_offset: 0.72,
+    }
+}
+
+fn scale_handle_for_transform_handle(handle: TransformGizmoHandle) -> Option<ScaleGizmoHandle> {
+    match handle {
+        TransformGizmoHandle::ScaleNorthWest => Some(ScaleGizmoHandle::NorthWest),
+        TransformGizmoHandle::ScaleNorthEast => Some(ScaleGizmoHandle::NorthEast),
+        TransformGizmoHandle::ScaleSouthEast => Some(ScaleGizmoHandle::SouthEast),
+        TransformGizmoHandle::ScaleSouthWest => Some(ScaleGizmoHandle::SouthWest),
+        _ => None,
+    }
+}
+
+fn transform_snap_requested(
+    snapping: TransformGizmoSnapState,
+    keyboard_modifiers: TransformGizmoKeyboardModifiers,
+) -> bool {
+    snapping.enabled || keyboard_modifiers.snap
+}
+
+fn snap_to_step(value: f32, step: f32) -> f32 {
+    if !step.is_finite() || step <= 0.0 {
+        return value;
+    }
+
+    (value / step).round() * step
 }
 
 fn selection_state_from_scene(
@@ -214,11 +486,11 @@ fn selection_state_from_scene(
                     entity_id: entity.id.clone(),
                 },
                 bounds: Some(WorldBounds {
-                    x: entity.position.x - 0.5,
-                    y: entity.position.y - 0.5,
+                    x: entity.position.x - entity.transform.scale.x * 0.5,
+                    y: entity.position.y - entity.transform.scale.y * 0.5,
                     z: entity.position.z,
-                    width: 1.0,
-                    height: 1.0,
+                    width: entity.transform.scale.x,
+                    height: entity.transform.scale.y,
                 }),
             })
             .collect(),
@@ -253,7 +525,10 @@ fn transform_gizmos_for_entity(entity: &SceneEntity) -> (MoveGizmo, RotateScaleG
             id: format!("gizmo.{}", entity.id),
             selection_id: entity.id.clone(),
             center: position,
-            size: [1.0, 1.0],
+            size: [
+                entity.transform.scale.x.max(0.05),
+                entity.transform.scale.y.max(0.05),
+            ],
             handle_size: 0.28,
             rotation_handle_offset: 0.72,
         },
@@ -3653,6 +3928,174 @@ mod tests {
     }
 
     #[test]
+    fn transform_gizmo_drag_applies_move_to_scene_data() {
+        let down = handle_transform_gizmo_pointer_event(transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [4.0, 5.0],
+        ))
+        .expect("pointer down should start transform drag");
+        let mut drag = transform_pointer_request(
+            TransformGizmoPointerPhase::Drag,
+            "entity.player",
+            [5.25, 5.5],
+        );
+        drag.scene = down.scene;
+        drag.state = Some(down.state);
+        drag.drag_session = down.drag_session;
+
+        let result =
+            handle_transform_gizmo_pointer_event(drag).expect("drag should apply transform");
+        let player = result
+            .scene
+            .entities
+            .iter()
+            .find(|entity| entity.id == "entity.player")
+            .expect("player should exist");
+
+        assert!(result.transform_applied);
+        assert_eq!(player.position.x, 5.25);
+        assert_eq!(player.position.y, 5.5);
+        assert!(result.status_message.contains("Applied move"));
+    }
+
+    #[test]
+    fn transform_gizmo_drag_applies_snap_and_axis_lock_to_move() {
+        let down = handle_transform_gizmo_pointer_event(transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [4.0, 5.0],
+        ))
+        .expect("pointer down should start transform drag");
+        let mut drag = transform_pointer_request(
+            TransformGizmoPointerPhase::Drag,
+            "entity.player",
+            [5.6, 6.2],
+        );
+        drag.scene = down.scene;
+        drag.state = Some(down.state);
+        drag.drag_session = down.drag_session;
+        drag.snapping = TransformGizmoSnapState::grid_and_angle(1.0, 15.0);
+        drag.keyboard_modifiers = TransformGizmoKeyboardModifiers {
+            snap: true,
+            axis_lock: Some(MoveGizmoAxis::X),
+        };
+
+        let result =
+            handle_transform_gizmo_pointer_event(drag).expect("drag should apply snapped move");
+        let player = result
+            .scene
+            .entities
+            .iter()
+            .find(|entity| entity.id == "entity.player")
+            .expect("player should exist");
+
+        assert_eq!(player.position.x, 6.0);
+        assert_eq!(player.position.y, 5.0);
+    }
+
+    #[test]
+    fn transform_gizmo_cancel_restores_original_scene_transform() {
+        let down = handle_transform_gizmo_pointer_event(transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [4.0, 5.0],
+        ))
+        .expect("pointer down should start transform drag");
+        let mut drag = transform_pointer_request(
+            TransformGizmoPointerPhase::Drag,
+            "entity.player",
+            [5.0, 5.0],
+        );
+        drag.scene = down.scene;
+        drag.state = Some(down.state);
+        drag.drag_session = down.drag_session;
+        let dragged =
+            handle_transform_gizmo_pointer_event(drag).expect("drag should apply transform");
+        let mut cancel = transform_pointer_request(
+            TransformGizmoPointerPhase::Cancel,
+            "entity.player",
+            [5.0, 5.0],
+        );
+        cancel.scene = dragged.scene;
+        cancel.state = Some(dragged.state);
+        cancel.drag_session = dragged.drag_session;
+
+        let result =
+            handle_transform_gizmo_pointer_event(cancel).expect("cancel should restore transform");
+        let player = result
+            .scene
+            .entities
+            .iter()
+            .find(|entity| entity.id == "entity.player")
+            .expect("player should exist");
+
+        assert_eq!(player.position.x, 4.0);
+        assert_eq!(player.position.y, 5.0);
+        assert_eq!(player.transform, SceneTransform::default());
+        assert_eq!(result.drag_session, None);
+    }
+
+    #[test]
+    fn transform_gizmo_drag_applies_rotation_and_scale_metadata() {
+        let rotate_down = handle_transform_gizmo_pointer_event(transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [4.0, 6.22],
+        ))
+        .expect("rotate pointer down should start transform drag");
+        let mut rotate_drag = transform_pointer_request(
+            TransformGizmoPointerPhase::Drag,
+            "entity.player",
+            [5.22, 5.0],
+        );
+        rotate_drag.scene = rotate_down.scene;
+        rotate_drag.state = Some(rotate_down.state);
+        rotate_drag.drag_session = rotate_down.drag_session;
+        rotate_drag.snapping = TransformGizmoSnapState::grid_and_angle(1.0, 15.0);
+        rotate_drag.keyboard_modifiers = TransformGizmoKeyboardModifiers {
+            snap: true,
+            axis_lock: None,
+        };
+
+        let rotated =
+            handle_transform_gizmo_pointer_event(rotate_drag).expect("drag should rotate entity");
+        let rotated_player = rotated
+            .scene
+            .entities
+            .iter()
+            .find(|entity| entity.id == "entity.player")
+            .expect("player should exist");
+        assert_eq!(rotated_player.transform.rotation_degrees, -90.0);
+
+        let scale_down = handle_transform_gizmo_pointer_event(transform_pointer_request(
+            TransformGizmoPointerPhase::PointerDown,
+            "entity.player",
+            [4.5, 5.5],
+        ))
+        .expect("scale pointer down should start transform drag");
+        let mut scale_drag = transform_pointer_request(
+            TransformGizmoPointerPhase::Drag,
+            "entity.player",
+            [5.0, 6.0],
+        );
+        scale_drag.scene = scale_down.scene;
+        scale_drag.state = Some(scale_down.state);
+        scale_drag.drag_session = scale_down.drag_session;
+
+        let scaled =
+            handle_transform_gizmo_pointer_event(scale_drag).expect("drag should scale entity");
+        let scaled_player = scaled
+            .scene
+            .entities
+            .iter()
+            .find(|entity| entity.id == "entity.player")
+            .expect("player should exist");
+        assert_eq!(scaled_player.transform.scale.x, 2.0);
+        assert_eq!(scaled_player.transform.scale.y, 2.0);
+    }
+
+    #[test]
     fn transform_gizmo_pointer_passes_snap_and_axis_lock_modifiers() {
         let mut request = transform_pointer_request(
             TransformGizmoPointerPhase::PointerDown,
@@ -5033,6 +5476,7 @@ mod tests {
             scene: tiles_core::sample_village_scene(),
             selected_entity_id: Some(selected_entity_id.to_string()),
             state: Some(TransformGizmoUxState::idle(selected_entity_id)),
+            drag_session: None,
             phase,
             pointer_screen,
             surface_size,

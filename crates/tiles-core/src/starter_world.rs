@@ -20,7 +20,8 @@ use crate::{
     scene::{
         InteractionTriggerComponent, NpcBehaviorComponent, NpcBehaviorKind,
         PlayerControllerComponent, PlayerMovementMode, PlayerSpawnComponent, SceneComponent,
-        SceneDocument, SceneEntity, ScenePosition, SceneValidationError, SCENE_SCHEMA_VERSION,
+        SceneDocument, SceneEntity, ScenePosition, SceneTransform, SceneValidationError,
+        SCENE_SCHEMA_VERSION,
     },
     starter_assets::{
         generate_starter_asset_set, sample_starter_asset_generation_request,
@@ -1416,6 +1417,7 @@ fn entity(
         asset_id: asset_id.map(str::to_string),
         map_id: map_id.to_string(),
         position,
+        transform: SceneTransform::default(),
         facing,
         tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
         components,

@@ -2,6 +2,7 @@ use std::{collections::HashSet, error::Error, fmt};
 
 use serde::{Deserialize, Serialize};
 
+use crate::assets::Point2;
 use crate::interaction::{
     validate_trigger_fields, InteractionActivation, InteractionTriggerShape,
     InteractionTriggerValidationError,
@@ -29,6 +30,8 @@ pub struct SceneEntity {
     pub asset_id: Option<String>,
     pub map_id: String,
     pub position: ScenePosition,
+    #[serde(default)]
+    pub transform: SceneTransform,
     pub facing: FacingDirection,
     pub tags: Vec<String>,
     pub components: Vec<SceneComponent>,
@@ -40,6 +43,13 @@ pub struct ScenePosition {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneTransform {
+    pub rotation_degrees: f32,
+    pub scale: Point2,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +163,9 @@ pub enum SceneValidationError {
     InvalidEntityPosition {
         id: String,
     },
+    InvalidEntityTransform {
+        id: String,
+    },
     EmptyTag {
         owner: String,
     },
@@ -242,6 +255,10 @@ impl fmt::Display for SceneValidationError {
             Self::InvalidEntityPosition { id } => {
                 write!(formatter, "scene entity `{id}` position must be finite")
             }
+            Self::InvalidEntityTransform { id } => write!(
+                formatter,
+                "scene entity `{id}` transform rotation must be finite and scale must be finite and positive"
+            ),
             Self::EmptyTag { owner } => write!(formatter, "{owner} has an empty tag"),
             Self::DuplicateTag { owner, tag } => {
                 write!(formatter, "{owner} has duplicate tag `{tag}`")
@@ -345,6 +362,15 @@ impl SceneDocument {
     }
 }
 
+impl Default for SceneTransform {
+    fn default() -> Self {
+        Self {
+            rotation_degrees: 0.0,
+            scale: Point2 { x: 1.0, y: 1.0 },
+        }
+    }
+}
+
 impl SceneComponent {
     pub fn kind(&self) -> SceneComponentKind {
         match self {
@@ -387,6 +413,7 @@ pub fn sample_village_scene() -> SceneDocument {
                     y: 5.0,
                     z: 0.0,
                 },
+                transform: SceneTransform::default(),
                 facing: FacingDirection::South,
                 tags: vec!["player".to_string(), "spawn".to_string()],
                 components: vec![SceneComponent::PlayerSpawn(PlayerSpawnComponent {
@@ -403,6 +430,7 @@ pub fn sample_village_scene() -> SceneDocument {
                     y: 5.0,
                     z: 1.0,
                 },
+                transform: SceneTransform::default(),
                 facing: FacingDirection::South,
                 tags: vec!["player".to_string(), "controllable".to_string()],
                 components: vec![SceneComponent::PlayerController(
@@ -423,6 +451,7 @@ pub fn sample_village_scene() -> SceneDocument {
                     y: 6.0,
                     z: 1.0,
                 },
+                transform: SceneTransform::default(),
                 facing: FacingDirection::West,
                 tags: vec!["npc".to_string(), "interaction".to_string()],
                 components: vec![
@@ -459,6 +488,7 @@ pub fn sample_village_scene() -> SceneDocument {
                     y: 4.0,
                     z: 0.0,
                 },
+                transform: SceneTransform::default(),
                 facing: FacingDirection::South,
                 tags: vec!["interaction".to_string()],
                 components: vec![SceneComponent::InteractionTrigger(
@@ -486,6 +516,7 @@ pub fn sample_village_scene() -> SceneDocument {
                     y: 5.0,
                     z: 0.0,
                 },
+                transform: SceneTransform::default(),
                 facing: FacingDirection::North,
                 tags: vec!["portal".to_string()],
                 components: vec![SceneComponent::PortalLink(PortalLinkComponent {
@@ -572,6 +603,12 @@ fn validate_entities(
 
         if !position_is_finite(entity.position) {
             return Err(SceneValidationError::InvalidEntityPosition {
+                id: entity.id.clone(),
+            });
+        }
+
+        if !transform_is_valid(entity.transform) {
+            return Err(SceneValidationError::InvalidEntityTransform {
                 id: entity.id.clone(),
             });
         }
@@ -739,6 +776,14 @@ fn position_is_finite(position: ScenePosition) -> bool {
     position.x.is_finite() && position.y.is_finite() && position.z.is_finite()
 }
 
+fn transform_is_valid(transform: SceneTransform) -> bool {
+    transform.rotation_degrees.is_finite()
+        && transform.scale.x.is_finite()
+        && transform.scale.y.is_finite()
+        && transform.scale.x > 0.0
+        && transform.scale.y > 0.0
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -772,6 +817,7 @@ mod tests {
                 .expect("sample scene should deserialize");
 
         scene.validate().expect("sample scene should validate");
+        assert_eq!(scene.entities[0].transform, SceneTransform::default());
     }
 
     #[test]
@@ -798,6 +844,20 @@ mod tests {
             result,
             Err(SceneValidationError::UnknownEntityMap { id, map_id })
                 if id == "entity.player.spawn" && map_id == "map.missing"
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_invalid_entity_transform() {
+        let mut scene = sample_village_scene();
+        scene.entities[0].transform.scale.x = 0.0;
+
+        let result = scene.validate();
+
+        assert!(matches!(
+            result,
+            Err(SceneValidationError::InvalidEntityTransform { id })
+                if id == "entity.player.spawn"
         ));
     }
 
