@@ -57,6 +57,10 @@ operators are reserved for number variables only.
 - No arbitrary scripts in dialogue assets.
 - No runtime executor in this issue; this is the validated asset contract.
 
+Localization, rich text, font, and runtime UI ownership boundaries are captured
+in
+[text-localization-rich-text-boundaries.md](text-localization-rich-text-boundaries.md).
+
 ## Follow-Ups
 
 - Add editor panels for linear dialogue authoring.

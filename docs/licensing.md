@@ -59,3 +59,5 @@ assets, or worlds.
 Exported game manifests carry structured asset provenance and license metadata
 so creators can generate credits and license files before shipping. See
 [export-manifest-license-policy-v0.md](export-manifest-license-policy-v0.md).
+Font-specific runtime text and export boundaries are captured in
+[text-localization-rich-text-boundaries.md](text-localization-rich-text-boundaries.md).

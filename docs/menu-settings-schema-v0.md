@@ -17,6 +17,9 @@ V0 covers:
 
 It does not cover final menu art, localization, controller remapping UI,
 accessibility settings, save slots, cloud sync, or polished menu rendering.
+Localization, rich text, font, and runtime UI ownership boundaries are captured
+in
+[text-localization-rich-text-boundaries.md](text-localization-rich-text-boundaries.md).
 
 ## Data Model
 
