@@ -94,6 +94,9 @@ Reusable overlay primitive conversion is described in
 [overlay-primitive-library-mvp.md](overlay-primitive-library-mvp.md).
 Bitmap overlay labels are described in
 [bitmap-font-overlay-labels-mvp.md](bitmap-font-overlay-labels-mvp.md).
+SDF overlay label metrics and atlas ownership are described in
+[sdf-overlay-text-prototype.md](sdf-overlay-text-prototype.md); they are kept
+separate from the sprite batch path until a dedicated text material pass exists.
 Rotated line overlays are described in
 [rotated-overlay-line-primitives-mvp.md](rotated-overlay-line-primitives-mvp.md).
 The move-only transform gizmo prototype is described in

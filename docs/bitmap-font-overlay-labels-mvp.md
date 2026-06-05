@@ -49,5 +49,6 @@ instances so the default preview can draw a selection label and origin label.
 
 ## Follow-Ups
 
-- #217: SDF overlay text for smoother scalable labels.
+- #217: SDF overlay text for smoother scalable labels. The prototype is
+  documented in [sdf-overlay-text-prototype.md](sdf-overlay-text-prototype.md).
 - #218: Localization/rich text boundaries for future runtime UI and editor text.

@@ -131,7 +131,8 @@ may anchor in world space while keeping glyph size in screen pixels.
 2. Prototype rotated line overlay primitives for diagonal vectors. Implemented
    by #106.
 3. Revisit SDF text after texture upload, atlas hot reload, and renderer
-   material boundaries are more mature.
+   material boundaries are more mature. The first metrics/atlas prototype is
+   documented in [sdf-overlay-text-prototype.md](sdf-overlay-text-prototype.md).
 
 ## Risks
 
@@ -145,3 +146,4 @@ may anchor in world space while keeping glyph size in screen pixels.
 
 - [#105 Prototype Bitmap Font Overlay Labels](https://github.com/TordAreStromsnes/tiles-engine/issues/105)
 - [#106 Prototype Rotated Overlay Line Primitives](https://github.com/TordAreStromsnes/tiles-engine/issues/106)
+- [#217 Prototype SDF Overlay Text Labels](https://github.com/TordAreStromsnes/tiles-engine/issues/217)
