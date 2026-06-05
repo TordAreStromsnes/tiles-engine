@@ -88,6 +88,16 @@
         "position": {
           "$ref": "#/$defs/position"
         },
+        "transform": {
+          "$ref": "#/$defs/transform",
+          "default": {
+            "rotationDegrees": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            }
+          }
+        },
         "facing": {
           "$ref": "#/$defs/facing"
         },
@@ -322,6 +332,31 @@
         },
         "z": {
           "type": "number"
+        }
+      }
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rotationDegrees", "scale"],
+      "properties": {
+        "rotationDegrees": {
+          "type": "number"
+        },
+        "scale": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y"],
+          "properties": {
+            "x": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "y": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
         }
       }
     },
