@@ -31,6 +31,8 @@ documented in
 [rotated-overlay-line-primitives-mvp.md](rotated-overlay-line-primitives-mvp.md).
 The broader text/vector design is captured in
 [overlay-text-vector-primitives-design.md](overlay-text-vector-primitives-design.md).
+The V1 tessellated vector path is documented in
+[tessellated-vector-overlay-path.md](tessellated-vector-overlay-path.md).
 
 ## Style
 
@@ -71,5 +73,6 @@ The current native preview selection outline and origin marker now use:
 - #51: Prototype transform gizmo overlay.
 - #80: Prototype selection hit testing MVP.
 - #82: Design overlay text and vector primitives.
+- #220: Design tessellated vector overlay path.
 - #84: Prototype rotate and scale gizmo handles.
 - #85: Polish transform gizmo UX.

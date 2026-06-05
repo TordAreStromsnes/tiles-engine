@@ -37,7 +37,9 @@ same.
 Full vector paths are deferred because arrows, curves, polygons, joins, caps,
 and filled shapes need either tessellated geometry or a broader material/vector
 API. Rotated straight quads cover diagonal guides and handles while preserving
-the current renderer batching assumptions. The broader path is tracked in #220.
+the current renderer batching assumptions. The broader path is tracked in #220
+and documented in
+[tessellated-vector-overlay-path.md](tessellated-vector-overlay-path.md).
 
 ## V0 Limits
 
