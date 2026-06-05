@@ -11,6 +11,10 @@ pub const PREVIEW_TEXT_GLYPH_WIDTH: u32 = 5;
 pub const PREVIEW_TEXT_GLYPH_HEIGHT: u32 = 7;
 pub const PREVIEW_TEXT_GLYPH_PADDING: u32 = 1;
 pub const PREVIEW_TEXT_MAX_CHARS: usize = 64;
+pub const PREVIEW_SDF_TEXT_ATLAS_ID: &str = "preview.overlay.text.sdf";
+pub const PREVIEW_SDF_TEXT_GLYPH_SIZE: u32 = 16;
+pub const PREVIEW_SDF_TEXT_GLYPH_PADDING: u32 = 2;
+pub const PREVIEW_SDF_TEXT_SPREAD_PIXELS: f32 = 4.0;
 const PREVIEW_TEXT_SUPPORTED_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;!?-_/#()[]+";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +277,39 @@ pub struct PreviewBitmapGlyph {
     pub sprite_id: String,
     pub source_rect: TextureRect,
     pub advance: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSdfGlyph {
+    pub character: char,
+    pub sprite_id: String,
+    pub source_rect: TextureRect,
+    pub plane_bounds: [f32; 4],
+    pub advance: f32,
+    pub spread_pixels: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlaySdfTextBatch {
+    pub id: String,
+    pub atlas_id: String,
+    pub glyphs: Vec<OverlaySdfGlyphInstance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlaySdfGlyphInstance {
+    pub id: String,
+    pub character: char,
+    pub source: SpriteSourceRef,
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+    pub layer: i32,
+    pub depth: f32,
+    pub color: [f32; 4],
+    pub spread_world: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1946,6 +1983,25 @@ impl OverlayTextLabelBatch {
             instances,
         })
     }
+
+    pub fn to_sdf_text_batch(
+        &self,
+        context: OverlayTextLayoutContext,
+    ) -> Result<OverlaySdfTextBatch, OverlayTextValidationError> {
+        self.validate()?;
+        context.validate()?;
+
+        let mut glyphs = Vec::new();
+        for label in &self.labels {
+            label.add_sdf_glyph_instances(&mut glyphs, context)?;
+        }
+
+        Ok(OverlaySdfTextBatch {
+            id: self.id.clone(),
+            atlas_id: PREVIEW_SDF_TEXT_ATLAS_ID.to_string(),
+            glyphs,
+        })
+    }
 }
 
 impl OverlayTextLabel {
@@ -2040,6 +2096,56 @@ impl OverlayTextLabel {
                     flip_x: false,
                     flip_y: false,
                     rotation_radians: 0.0,
+                });
+            }
+
+            cursor_x += advance;
+        }
+
+        Ok(())
+    }
+
+    fn add_sdf_glyph_instances(
+        &self,
+        glyphs: &mut Vec<OverlaySdfGlyphInstance>,
+        context: OverlayTextLayoutContext,
+    ) -> Result<(), OverlayTextValidationError> {
+        let glyph_height = self.glyph_height_world(context);
+        let glyph_width =
+            glyph_height * PREVIEW_TEXT_GLYPH_WIDTH as f32 / PREVIEW_TEXT_GLYPH_HEIGHT as f32;
+        let advance = glyph_width + glyph_height * 0.18;
+        let spread_world =
+            glyph_height * PREVIEW_SDF_TEXT_SPREAD_PIXELS / PREVIEW_SDF_TEXT_GLYPH_SIZE as f32;
+        let anchor = self.anchor.world_position(context);
+        let mut cursor_x = anchor[0];
+
+        for (index, character) in self.text.chars().enumerate() {
+            let canonical = canonical_text_character(character).ok_or_else(|| {
+                OverlayTextValidationError::UnsupportedCharacter {
+                    id: self.id.clone(),
+                    character,
+                }
+            })?;
+
+            if canonical != ' ' {
+                let glyph = preview_sdf_font_glyphs()
+                    .into_iter()
+                    .find(|glyph| glyph.character == canonical)
+                    .expect("validated SDF glyph should exist");
+                glyphs.push(OverlaySdfGlyphInstance {
+                    id: format!("{}.sdf-glyph.{index}", self.id),
+                    character: canonical,
+                    source: SpriteSourceRef {
+                        atlas_id: PREVIEW_SDF_TEXT_ATLAS_ID.to_string(),
+                        sprite_id: glyph.sprite_id,
+                        source_rect: Some(glyph.source_rect),
+                    },
+                    position: [cursor_x + glyph_width * 0.5, anchor[1]],
+                    size: [glyph_width, glyph_height],
+                    layer: self.layer,
+                    depth: self.depth + index as f32 * 0.00001,
+                    color: self.color,
+                    spread_world,
                 });
             }
 
@@ -3071,6 +3177,27 @@ pub fn preview_text_texture_atlas() -> TextureAtlas {
     }
 }
 
+pub fn preview_sdf_text_texture_atlas() -> TextureAtlas {
+    let glyphs = preview_sdf_font_glyphs();
+    let cell_width = PREVIEW_SDF_TEXT_GLYPH_SIZE + PREVIEW_SDF_TEXT_GLYPH_PADDING;
+
+    TextureAtlas {
+        id: PREVIEW_SDF_TEXT_ATLAS_ID.to_string(),
+        size: TextureSize {
+            width: glyphs.len() as u32 * cell_width,
+            height: PREVIEW_SDF_TEXT_GLYPH_SIZE,
+        },
+        sampling: TextureSampling::linear(),
+        sprites: glyphs
+            .into_iter()
+            .map(|glyph| TextureAtlasSprite {
+                id: glyph.sprite_id,
+                source_rect: glyph.source_rect,
+            })
+            .collect(),
+    }
+}
+
 pub fn preview_bitmap_font_glyphs() -> Vec<PreviewBitmapGlyph> {
     let cell_width = PREVIEW_TEXT_GLYPH_WIDTH + PREVIEW_TEXT_GLYPH_PADDING;
 
@@ -3087,6 +3214,28 @@ pub fn preview_bitmap_font_glyphs() -> Vec<PreviewBitmapGlyph> {
                 height: PREVIEW_TEXT_GLYPH_HEIGHT,
             },
             advance: PREVIEW_TEXT_GLYPH_WIDTH as f32 + PREVIEW_TEXT_GLYPH_PADDING as f32,
+        })
+        .collect()
+}
+
+pub fn preview_sdf_font_glyphs() -> Vec<PreviewSdfGlyph> {
+    let cell_width = PREVIEW_SDF_TEXT_GLYPH_SIZE + PREVIEW_SDF_TEXT_GLYPH_PADDING;
+
+    PREVIEW_TEXT_SUPPORTED_CHARS
+        .chars()
+        .enumerate()
+        .map(|(index, character)| PreviewSdfGlyph {
+            character,
+            sprite_id: sdf_glyph_sprite_id(character),
+            source_rect: TextureRect {
+                x: index as u32 * cell_width,
+                y: 0,
+                width: PREVIEW_SDF_TEXT_GLYPH_SIZE,
+                height: PREVIEW_SDF_TEXT_GLYPH_SIZE,
+            },
+            plane_bounds: [0.0, 0.0, 5.0 / 7.0, 1.0],
+            advance: 5.0 / 7.0 + 0.18,
+            spread_pixels: PREVIEW_SDF_TEXT_SPREAD_PIXELS,
         })
         .collect()
 }
@@ -3109,6 +3258,27 @@ pub fn preview_text_atlas_pixels() -> Vec<u8> {
                 let y = glyph.source_rect.y + row as u32;
                 let index = ((y * atlas.size.width + x) * 4) as usize;
                 pixels[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+
+    pixels
+}
+
+pub fn preview_sdf_text_atlas_pixels() -> Vec<u8> {
+    let atlas = preview_sdf_text_texture_atlas();
+    let mut pixels = vec![0; atlas.size.width as usize * atlas.size.height as usize * 4];
+
+    for glyph in preview_sdf_font_glyphs() {
+        let rows = bitmap_rows_for_character(glyph.character);
+
+        for row in 0..PREVIEW_SDF_TEXT_GLYPH_SIZE {
+            for column in 0..PREVIEW_SDF_TEXT_GLYPH_SIZE {
+                let alpha = sdf_alpha_for_bitmap(rows, column, row);
+                let x = glyph.source_rect.x + column;
+                let y = glyph.source_rect.y + row;
+                let index = ((y * atlas.size.width + x) * 4) as usize;
+                pixels[index..index + 4].copy_from_slice(&[255, 255, 255, alpha]);
             }
         }
     }
@@ -3413,6 +3583,53 @@ fn text_glyph_source_ref(character: char) -> SpriteSourceRef {
     }
 }
 
+fn sdf_alpha_for_bitmap(rows: [u8; 7], column: u32, row: u32) -> u8 {
+    let sample_x = (column as f32 + 0.5) * PREVIEW_TEXT_GLYPH_WIDTH as f32
+        / PREVIEW_SDF_TEXT_GLYPH_SIZE as f32;
+    let sample_y =
+        (row as f32 + 0.5) * PREVIEW_TEXT_GLYPH_HEIGHT as f32 / PREVIEW_SDF_TEXT_GLYPH_SIZE as f32;
+    let inside = bitmap_sample(rows, sample_x.floor() as u32, sample_y.floor() as u32);
+    let mut nearest_opposite = f32::MAX;
+
+    for bitmap_y in 0..PREVIEW_TEXT_GLYPH_HEIGHT {
+        for bitmap_x in 0..PREVIEW_TEXT_GLYPH_WIDTH {
+            if bitmap_sample(rows, bitmap_x, bitmap_y) == inside {
+                continue;
+            }
+
+            let center_x = bitmap_x as f32 + 0.5;
+            let center_y = bitmap_y as f32 + 0.5;
+            let distance = ((sample_x - center_x).powi(2) + (sample_y - center_y).powi(2)).sqrt()
+                * PREVIEW_SDF_TEXT_GLYPH_SIZE as f32
+                / PREVIEW_TEXT_GLYPH_HEIGHT as f32;
+            nearest_opposite = nearest_opposite.min(distance);
+        }
+    }
+
+    if nearest_opposite == f32::MAX {
+        return if inside { 255 } else { 0 };
+    }
+
+    let signed_distance = if inside {
+        nearest_opposite
+    } else {
+        -nearest_opposite
+    };
+    let normalized =
+        (0.5 + signed_distance / (PREVIEW_SDF_TEXT_SPREAD_PIXELS * 2.0)).clamp(0.0, 1.0);
+
+    (normalized * 255.0).round() as u8
+}
+
+fn bitmap_sample(rows: [u8; 7], column: u32, row: u32) -> bool {
+    if column >= PREVIEW_TEXT_GLYPH_WIDTH || row >= PREVIEW_TEXT_GLYPH_HEIGHT {
+        return false;
+    }
+
+    let bit = 1 << (PREVIEW_TEXT_GLYPH_WIDTH - 1 - column);
+    rows[row as usize] & bit != 0
+}
+
 fn canonical_text_character(character: char) -> Option<char> {
     let canonical = if character.is_ascii_lowercase() {
         character.to_ascii_uppercase()
@@ -3447,6 +3664,30 @@ fn text_glyph_sprite_id(character: char) -> String {
     };
 
     format!("glyph.{suffix}")
+}
+
+fn sdf_glyph_sprite_id(character: char) -> String {
+    let suffix = match character {
+        ' ' => "space".to_string(),
+        '.' => "period".to_string(),
+        ',' => "comma".to_string(),
+        ':' => "colon".to_string(),
+        ';' => "semicolon".to_string(),
+        '!' => "exclamation".to_string(),
+        '?' => "question".to_string(),
+        '-' => "dash".to_string(),
+        '_' => "underscore".to_string(),
+        '/' => "slash".to_string(),
+        '#' => "hash".to_string(),
+        '(' => "left-paren".to_string(),
+        ')' => "right-paren".to_string(),
+        '[' => "left-bracket".to_string(),
+        ']' => "right-bracket".to_string(),
+        '+' => "plus".to_string(),
+        other => other.to_string(),
+    };
+
+    format!("sdf.glyph.{suffix}")
 }
 
 fn overlay_sprite_instance(
@@ -4555,6 +4796,49 @@ mod tests {
     }
 
     #[test]
+    fn overlay_text_label_batch_converts_to_sdf_metrics() {
+        let batch = OverlayTextLabelBatch {
+            id: "test.text".to_string(),
+            labels: vec![OverlayTextLabel {
+                id: "label.hero".to_string(),
+                text: "Hero 10".to_string(),
+                anchor: OverlayTextAnchor::Screen {
+                    position: [320.0, 180.0],
+                },
+                color: [0.9, 0.95, 1.0, 1.0],
+                layer: 42,
+                depth: 0.25,
+                scale: OverlayTextScale::Screen {
+                    glyph_height_pixels: 14.0,
+                },
+            }],
+        };
+        let context = OverlayTextLayoutContext {
+            camera: Camera2d {
+                position: [0.0, 0.0],
+                viewport_size: [4.0, 3.0],
+                zoom: 1.0,
+            },
+            surface_size: [640.0, 480.0],
+        };
+
+        let sdf_batch = batch
+            .to_sdf_text_batch(context)
+            .expect("text labels should convert to SDF metrics");
+
+        assert_eq!(sdf_batch.id, "test.text");
+        assert_eq!(sdf_batch.atlas_id, PREVIEW_SDF_TEXT_ATLAS_ID);
+        assert_eq!(sdf_batch.glyphs.len(), 6);
+        assert!(sdf_batch
+            .glyphs
+            .iter()
+            .all(|glyph| glyph.source.atlas_id == PREVIEW_SDF_TEXT_ATLAS_ID));
+        assert_eq!(sdf_batch.glyphs[0].source.sprite_id, "sdf.glyph.H");
+        assert_eq!(sdf_batch.glyphs[1].source.sprite_id, "sdf.glyph.E");
+        assert!(sdf_batch.glyphs[0].spread_world > 0.0);
+    }
+
+    #[test]
     fn overlay_text_rejects_invalid_labels() {
         let unsupported = OverlayTextLabelBatch {
             id: "test.text".to_string(),
@@ -4619,6 +4903,26 @@ mod tests {
             .chunks_exact(4)
             .any(|pixel| pixel == [255, 255, 255, 255]));
         assert!(pixels.chunks_exact(4).any(|pixel| pixel == [0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn preview_sdf_font_atlas_and_pixels_are_deterministic() {
+        let atlas = preview_sdf_text_texture_atlas();
+        let glyphs = preview_sdf_font_glyphs();
+        let pixels = preview_sdf_text_atlas_pixels();
+
+        atlas.validate().expect("SDF text atlas should validate");
+        assert_eq!(atlas.id, PREVIEW_SDF_TEXT_ATLAS_ID);
+        assert_eq!(atlas.sampling.magnify_filter, TextureFilterMode::Linear);
+        assert_eq!(glyphs[0].sprite_id, "sdf.glyph.A");
+        assert_eq!(glyphs[0].source_rect.width, PREVIEW_SDF_TEXT_GLYPH_SIZE);
+        assert_eq!(
+            pixels.len(),
+            atlas.size.width as usize * atlas.size.height as usize * 4
+        );
+        assert!(pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] > 0 && pixel[3] < 255));
     }
 
     #[test]
